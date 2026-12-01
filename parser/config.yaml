@@ -1,0 +1,114 @@
+city: Казань
+city_slug: kazan
+yandex_region: "43"
+
+# Яндекс отдаёт максимум ~75 организаций на один поисковый запрос.
+# Районные варианты умножают покрытие, 2ГИС остаётся без изменений.
+districts:
+  - Вахитовский
+  - Приволжский
+  - Советский
+  - Ново-Савиновский
+  - Авиастроительный
+  - Кировский
+  - Московский
+
+niches:
+  - name: Красота и уход
+    rubrics:
+      - барбершоп
+      - салон красоты
+      - ногтевая студия
+      - массаж
+      - косметология
+      - брови и ресницы
+      - тату салон
+      - эпиляция
+      - парикмахерская
+      - шугаринг
+      - лазерная эпиляция
+      - спа
+  - name: Медицина
+    rubrics:
+      - стоматология
+      - медицинский центр
+      - клиника
+      - лаборатория
+      - узи
+      - офтальмология
+      - имплантация зубов
+      - ортодонтия
+      - пластическая хирургия
+      - дерматология
+  - name: Ремонт и стройка
+    rubrics:
+      - ремонт квартир
+      - натяжные потолки
+      - окна
+      - кухни на заказ
+      - шкафы-купе
+      - электрик
+      - сантехника
+      - дизайн интерьера
+      - ремонт под ключ
+      - клининг
+      - заборы
+      - кондиционеры
+
+sources:
+  yandex: true
+  2gis: true
+
+# Путь к score.yaml (веса solvency) — относительно каталога этого конфига.
+score_path: ../score.yaml
+
+filters:
+  min_reviews: 50
+  min_rating: 4.0
+  max_pages: 80
+  ignore_booking_sites: true
+
+quality:
+  tier_a_score: 70
+  tier_b_score: 45
+  telegram_limit: 30
+  max_shared_phone: 3
+  niche_value:
+    Красота и уход: 1.0
+    Медицина: 1.25
+    Ремонт и стройка: 1.35
+    Прочее: 0.7
+
+verify:
+  enabled: true
+  delay_ms: 2000
+  timeout_ms: 12000
+  max_per_run: 100
+  cache_days: 30
+
+rate:
+  delay_ms: 1100
+  jitter_ms: 400
+  timeout_ms: 30000
+  retries: 3
+
+storage:
+  db: data/scraper.db
+  export_dir: data/export
+  raw_jsonl: true
+
+browser:
+  fallback: true
+  headless: true
+  profile_dir: data/browser
+  binary: ""
+  timeout_ms: 45000
+
+matching:
+  coord_meters: 40
+  name_threshold: 0.8
+
+telegram:
+  delay_ms: 1200
+
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"

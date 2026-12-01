@@ -1,0 +1,35 @@
+{
+  "city": "Казань",
+  "status": "finished",
+  "started_at": "2026-11-15T07:22:57Z",
+  "finished_at": "2026-11-15T09:18:51Z",
+  "stats": {
+    "orgs": 10995,
+    "orgs_yandex": 5132,
+    "orgs_2gis": 5863,
+    "details": 2519,
+    "leads": 568,
+    "incomplete": 7,
+    "single": 517,
+    "tier_a": 136,
+    "tier_b": 425,
+    "tier_c": 0,
+    "sent_tg": 0,
+    "pending_jobs": 0,
+    "failed_jobs": 0
+  },
+  "files": [
+    "/opt/scraper/data/export/leads.csv",
+    "/opt/scraper/data/export/tier_a.csv",
+    "/opt/scraper/data/export/tier_b.csv",
+    "/opt/scraper/data/export/tier_c.csv",
+    "/opt/scraper/data/export/single_source.csv",
+    "/opt/scraper/data/export/incomplete.csv",
+    "/opt/scraper/data/export/all_leads.csv",
+    "/opt/scraper/data/export/leads.jsonl",
+    "/opt/scraper/data/export/leads.json",
+    "/opt/scraper/data/export/site_briefs.jsonl",
+    "/opt/scraper/data/export/errors.csv",
+    "/opt/scraper/data/export/ambiguous.csv"
+  ]
+}

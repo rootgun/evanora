@@ -1,0 +1,7 @@
+{
+  // Логика цепочки — не здесь: она в .opencode/agent/*.md.
+  // Здесь только дефолты сессии: модель и primary-агент; агенты со своей моделью задают её в frontmatter.
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode-go/glm-5.3",
+  "default_agent": "витрина"
+}
