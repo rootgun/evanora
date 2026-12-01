@@ -13,25 +13,28 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"sort"
+	"strings"
+
+	"evanora/parser/v2/internal/normalize"
 )
 
 // Query собирает query site_checks по §11a: имя + телефон в формате
-// "+7 XXX XXX-XX-XX". Телефон — лексикографический минимум списка
-// (sortedPhones[0]; R4 — перестановка телефонов не меняет query;
-// normalize не нужен — список уже в "7XXXXXXXXXX"). Без телефонов —
-// только имя.
+// "+7 XXX XXX-XX-XX". Список может прийти сырым (пустые элементы,
+// «+7 (843) 291-10-16», «8 …»): сначала Phones(strings.Join(phones, ","))
+// — §4, затем sort.Strings; телефон — лексикографический минимум
+// нормализованных номеров (sortedPhones[0]; R4 — перестановка телефонов не
+// меняет query). Без телефонов — только имя.
 func Query(name string, phones []string) string {
-	if len(phones) == 0 {
+	list := normalize.Phones(strings.Join(phones, ","))
+	if len(list) == 0 {
 		return name
 	}
-	sorted := make([]string, len(phones))
-	copy(sorted, phones)
-	sort.Strings(sorted)
-	if formatted := FormatPhone(sorted[0]); formatted != "" {
+	sort.Strings(list)
+	if formatted := FormatPhone(list[0]); formatted != "" {
 		return name + " " + formatted
 	}
-	// Телефон есть, но не в формате 7XXXXXXXXXX — некуда форматировать;
-	// не оставляем хвостовой пробел, query остаётся по имени.
+	// Недостижимо после Phones (элементы уже «7XXXXXXXXXX»); guard против
+	// хвостового пробела — query остаётся по имени.
 	return name
 }
 

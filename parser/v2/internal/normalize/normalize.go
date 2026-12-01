@@ -210,14 +210,17 @@ func min3(a, b, c int) int {
 	return m
 }
 
-// Fingerprint — канонизация R4: firstPhone — лексикографический минимум по
-// нормализованным телефонам (входные телефоны прогоняются через Phone;
-// V2-SPEC §4), поэтому ни формат, ни порядок списка не влияют на ключ.
-// Формула хэша — та же, что v1 (FingerprintV1).
+// Fingerprint — канонизация R4 (V2-SPEC §4): список телефонов сначала
+// склеивается запятой и разбирается Phones — элемент списка может сам быть
+// «tel1, tel2» (источник отдаёт телефоны одной строкой, §4:
+// phones := normalize.Phones(org.phones)). Первый телефон —
+// лексикографический минимум по нормализованным номерам, поэтому ни формат,
+// ни порядок списка не влияют на ключ. Формула хэша — та же, что v1
+// (FingerprintV1).
 func Fingerprint(name, address string, phones []string) string {
 	first := ""
-	for _, p := range phones {
-		if v := Phone(p); v != "" && (first == "" || v < first) {
+	for _, v := range Phones(strings.Join(phones, ",")) {
+		if first == "" || v < first {
 			first = v
 		}
 	}

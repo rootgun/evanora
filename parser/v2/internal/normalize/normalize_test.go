@@ -209,6 +209,27 @@ func TestFingerprintR4MixedFormats(t *testing.T) {
 	}
 }
 
+// TestFingerprintCommaElement проверяет §4: элемент списка телефонов может
+// сам содержать «tel1, tel2» — один такой элемент даёт тот же ключ, что
+// два раздельных элемента (раньше такой элемент терялся через Phone).
+func TestFingerprintCommaElement(t *testing.T) {
+	const name, address = "Аймеди", "село Усады, Счастливая ул., 11"
+	joined := Fingerprint(name, address, []string{"79297614777, 79033052390"})
+	split := Fingerprint(name, address, []string{"79297614777", "79033052390"})
+	if joined == "" {
+		t.Fatal("Fingerprint вернул пустой ключ для элемента «tel1, tel2»")
+	}
+	if joined != split {
+		t.Errorf("элемент «79297614777, 79033052390» дал ключ %q, два раздельных — %q",
+			joined, split)
+	}
+	// И при перестановке внутри элемента — тот же ключ (R4).
+	rev := Fingerprint(name, address, []string{"79033052390, 79297614777"})
+	if rev != joined {
+		t.Errorf("перестановка телефонов внутри элемента изменила ключ: %q != %q", rev, joined)
+	}
+}
+
 // TestFingerprintDegenerate проверяет вырожденный вход: все части пусты →
 // склейка «||», хэш считается по формуле без фолбэков (RECON §2).
 func TestFingerprintDegenerate(t *testing.T) {

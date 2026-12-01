@@ -201,10 +201,17 @@ func (r *rawConfig) warnings() []string {
 }
 
 // resolvePath разрешает путь p относительно каталога конфига base.
-// Пустое значение и абсолютный путь возвращаются как есть.
+// База приводится к абсолютному виду (filepath.Abs): результат не зависит от
+// текущего рабочего каталога процесса. Пустое значение и абсолютный путь
+// возвращаются как есть.
 func resolvePath(base, p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
 	}
-	return filepath.Join(base, p)
+	joined := filepath.Join(base, p)
+	abs, err := filepath.Abs(joined)
+	if err != nil {
+		return joined
+	}
+	return abs
 }

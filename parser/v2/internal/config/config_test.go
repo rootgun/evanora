@@ -109,15 +109,19 @@ func TestLoadV2Config(t *testing.T) {
 		}
 	}
 
-	// storage и score_path разрешены относительно каталога конфига.
-	base := filepath.Dir(path)
-	if want := filepath.Join(base, "../data/v2.db"); cfg.Storage.DB != want {
+	// storage и score_path разрешены относительно каталога конфига —
+	// результат абсолютный (не зависит от CWD процесса).
+	absBase, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("Abs: %v", err)
+	}
+	if want := filepath.Join(absBase, "../data/v2.db"); cfg.Storage.DB != want {
 		t.Errorf("Storage.DB = %q, ожидалось %q", cfg.Storage.DB, want)
 	}
-	if want := filepath.Join(base, "../data/export-v2"); cfg.Storage.ExportDir != want {
+	if want := filepath.Join(absBase, "../data/export-v2"); cfg.Storage.ExportDir != want {
 		t.Errorf("Storage.ExportDir = %q, ожидалось %q", cfg.Storage.ExportDir, want)
 	}
-	if want := filepath.Join(base, "../../score.yaml"); cfg.ScorePath != want {
+	if want := filepath.Join(absBase, "../../score.yaml"); cfg.ScorePath != want {
 		t.Errorf("ScorePath = %q, ожидалось %q", cfg.ScorePath, want)
 	}
 	if _, err := os.Stat(cfg.ScorePath); err != nil {
@@ -180,4 +184,32 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному
+// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
+// процесса; пустое и абсолютное значения возвращаются как есть.
+func TestResolvePathCWDIndependent(t *testing.T) {
+	got := resolvePath(filepath.Join("relative", "config", "dir"), filepath.Join("data", "db.sqlite"))
+	if !filepath.IsAbs(got) {
+		t.Errorf("resolvePath вернул относительный путь %q — зависимости от CWD нет быть не должно", got)
+	}
+	want, err := filepath.Abs(filepath.Join("relative", "config", "dir", "data", "db.sqlite"))
+	if err != nil {
+		t.Fatalf("Abs: %v", err)
+	}
+	if got != want {
+		t.Errorf("resolvePath = %q, ожидалось %q", got, want)
+	}
+
+	if got := resolvePath("dir", ""); got != "" {
+		t.Errorf("пустой путь должен возвращаться как есть, получено %q", got)
+	}
+	abs := t.TempDir()
+	if !filepath.IsAbs(abs) {
+		t.Fatalf("TempDir не абсолютный: %q", abs)
+	}
+	if got := resolvePath("dir", filepath.Join(abs, "db.sqlite")); got != filepath.Join(abs, "db.sqlite") {
+		t.Errorf("абсолютный путь должен возвращаться как есть: %q != %q", got, filepath.Join(abs, "db.sqlite"))
+	}
 }

@@ -33,3 +33,19 @@ func TestEntityKeyPhoneOrderAgnostic(t *testing.T) {
 		t.Errorf("EntityKey при перестановке телефонов = %q, ожидалось %q", rev, want)
 	}
 }
+
+// TestEntityKeyCommaElement проверяет §4 через dedup: элемент списка
+// телефонов «tel1, tel2» (источник отдаёт телефоны одной строкой) даёт тот
+// же ключ, что два раздельных элемента — dedup делегирует
+// normalize.Fingerprint, отдельной логики здесь нет и быть не должно.
+func TestEntityKeyCommaElement(t *testing.T) {
+	joined := EntityKey(aimediName, aimediAddress, []string{"79297614777, 79033052390"})
+	split := EntityKey(aimediName, aimediAddress, []string{"79297614777", "79033052390"})
+	if joined == "" {
+		t.Fatal("EntityKey вернул пустой ключ для элемента «tel1, tel2»")
+	}
+	if joined != split {
+		t.Errorf("EntityKey от элемента «tel1, tel2» = %q, от двух элементов = %q",
+			joined, split)
+	}
+}

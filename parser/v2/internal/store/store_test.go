@@ -4,6 +4,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
@@ -403,5 +404,88 @@ func TestAddError(t *testing.T) {
 	}
 	if createdAt == "" {
 		t.Errorf("created_at пуст")
+	}
+}
+
+// TestOpenBusyTimeoutPerConnection проверяет, что busy_timeout приходит из
+// DSN и виден на каждом соединении пула: разовая `PRAGMA busy_timeout`
+// действовала бы только на одно соединение, а пайплайн Ф3–Ф6 пишет
+// параллельно. Conn держит соединение до Close, поэтому второй Conn даёт
+// заведомо другое соединение.
+func TestOpenBusyTimeoutPerConnection(t *testing.T) {
+	s := openTemp(t)
+	ctx := context.Background()
+
+	c1, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("первое соединение пула: %v", err)
+	}
+	defer c1.Close()
+	c2, err := s.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("второе соединение пула: %v", err)
+	}
+	defer c2.Close()
+
+	for i, c := range []*sql.Conn{c1, c2} {
+		var timeout int
+		if err := c.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&timeout); err != nil {
+			t.Fatalf("PRAGMA busy_timeout (соединение %d): %v", i+1, err)
+		}
+		if timeout != 5000 {
+			t.Errorf("соединение %d: busy_timeout = %d, ожидалось 5000 (из DSN)", i+1, timeout)
+		}
+	}
+}
+
+// TestUpsertWritesDistrictAndSentToTgLiterals проверяет R10/R11: при записи
+// пишутся литералы — district всегда ” и sent_to_tg всегда 0, значения
+// полей District/SentToTg структур продюсером игнорируются.
+func TestUpsertWritesDistrictAndSentToTgLiterals(t *testing.T) {
+	s := openTemp(t)
+
+	org := Org{
+		RunID: 1, Source: "yandex", SourceID: "42", Name: "Шоколад",
+		NameNorm: "шоколад", Address: "ул. Баумана, 1",
+		District:  "Вахитовский", // продюсер передал район — должен быть проигнорирован
+		Phones:    []string{"78432911016"},
+		FetchedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+	}
+	if err := s.UpsertOrg(org); err != nil {
+		t.Fatalf("UpsertOrg: %v", err)
+	}
+	var orgDistrict string
+	if err := s.db.QueryRow(
+		`SELECT district FROM orgs WHERE source='yandex' AND source_id='42'`,
+	).Scan(&orgDistrict); err != nil {
+		t.Fatalf("select orgs: %v", err)
+	}
+	if orgDistrict != "" {
+		t.Errorf("orgs.district = %q, ожидалось '' (R10)", orgDistrict)
+	}
+
+	lead := Lead{
+		RunID: 1, Kind: "single", Name: "Шоколад", Niche: "кофейни",
+		Address:  "ул. Баумана, 1",
+		District: "Вахитовский", // R10: должен быть проигнорирован
+		Phone:    "78432911016", HasPhone: true,
+		SentToTg:    true, // R11: должен быть проигнорирован
+		Fingerprint: "abcdef0123456789",
+	}
+	if err := s.UpsertLead(lead); err != nil {
+		t.Fatalf("UpsertLead: %v", err)
+	}
+	var leadDistrict string
+	var sentToTg int
+	if err := s.db.QueryRow(
+		`SELECT district, sent_to_tg FROM leads WHERE fingerprint='abcdef0123456789'`,
+	).Scan(&leadDistrict, &sentToTg); err != nil {
+		t.Fatalf("select leads: %v", err)
+	}
+	if leadDistrict != "" {
+		t.Errorf("leads.district = %q, ожидалось '' (R10)", leadDistrict)
+	}
+	if sentToTg != 0 {
+		t.Errorf("leads.sent_to_tg = %d, ожидалось 0 (R11)", sentToTg)
 	}
 }

@@ -1,6 +1,9 @@
 package threshold
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // TestPass — табличный тест порога R5 на min_reviews=50, min_rating=4.0:
 // обе границы включительные (ровно 50 отзывов и ровно 4.0 проходят).
@@ -60,5 +63,20 @@ func TestRejectReason(t *testing.T) {
 					c.reviews, c.rating)
 			}
 		})
+	}
+}
+
+// TestRejectReasonNaN проверяет NaN-рейтинг: Pass=false (NaN не проходит ни
+// одно сравнение >=), и причина НЕ пустая — она строится от !Pass, а не от
+// сырых сравнений <.
+func TestRejectReasonNaN(t *testing.T) {
+	const minReviews = 50
+	const minRating = 4.0
+	if Pass(100, math.NaN(), minReviews, minRating) {
+		t.Error("Pass(100, NaN) = true, ожидалось false")
+	}
+	got := RejectReason(100, math.NaN(), minReviews, minRating)
+	if got == "" {
+		t.Error("RejectReason(100, NaN) пуст, ожидалась причина")
 	}
 }

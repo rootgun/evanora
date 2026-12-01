@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // драйвер "sqlite", без CGO (§8)
@@ -120,15 +121,13 @@ type Store struct {
 const currentRunIDExpr = `(SELECT COALESCE(MAX(id), 0) FROM runs)`
 
 // Open открывает БД по пути и создаёт схему §8 (идемпотентно).
-// Для тестов путь должен указывать в t.TempDir().
+// busy_timeout задаётся в DSN (см. dsn): разовый `PRAGMA busy_timeout`
+// действует только на то соединение пула, через которое он выполнен, —
+// остальные соединения остались бы без таймаута (пайплайн Ф3–Ф6 пишет
+// параллельно). Для тестов путь должен указывать в t.TempDir().
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", dsn(path))
 	if err != nil {
-		return nil, err
-	}
-	// Ждать блокировку записи до 5 с (два писателя в один момент — не ошибка).
-	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
-		db.Close()
 		return nil, err
 	}
 	if _, err := db.Exec(schemaSQL); err != nil {
@@ -136,6 +135,18 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{db: db}, nil
+}
+
+// dsn строит DSN драйвера modernc.org/sqlite: путь БД плюс
+// `_pragma=busy_timeout(5000)` — параметр применяется к каждому соединению
+// пула (ждать блокировку записи до 5 с; два писателя в один момент — не
+// ошибка).
+func dsn(path string) string {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "_pragma=busy_timeout(5000)"
 }
 
 // Close закрывает БД.
@@ -179,6 +190,8 @@ func parseTime(s string) (time.Time, error) {
 
 // UpsertOrg вставляет организацию; повтор по UNIQUE(source, source_id) —
 // обновление строки, fetched_at берётся из записи (у повторов он новее, §4).
+// district пишется всегда ” (R10: район не хранится в orgs), поле District
+// структуры при записи игнорируется (остаётся в структуре для чтения).
 func (s *Store) UpsertOrg(o Org) error {
 	fetchedAt := o.FetchedAt
 	if fetchedAt.IsZero() {
@@ -214,7 +227,7 @@ func (s *Store) UpsertOrg(o Org) error {
 		branch_count = excluded.branch_count`
 	_, err := s.db.Exec(q,
 		o.RunID, o.Source, o.SourceID, o.Name, o.NameNorm, o.Address, o.AddressNorm,
-		o.District, o.Lat, o.Lon, marshalStrings(o.Phones), marshalStrings(o.Rubrics),
+		"" /* R10: district всегда '' */, o.Lat, o.Lon, marshalStrings(o.Phones), marshalStrings(o.Rubrics),
 		marshalStrings(o.Socials), marshalStrings(o.Bookings), o.Rating,
 		o.Reviews, b2i(o.HasSite), o.SiteURL, o.CardURL, b2i(o.DetailsFetched),
 		formatTime(fetchedAt), timeOrNull(o.LastReviewAt), intOrNull(o.BranchCount),
@@ -225,6 +238,9 @@ func (s *Store) UpsertOrg(o Org) error {
 // UpsertLead вставляет лид; повтор по UNIQUE(fingerprint) — обновление данных
 // и run_id последнего прогона (§4). id и created_at при этом не меняются
 // (created_at — время первой вставки); sent_at не пишется вовсе (R11: NULL).
+// При записи пишутся литералы: district всегда ” (R10), sent_to_tg всегда 0
+// (R11) — поля District/SentToTg структуры игнорируются (остаются в
+// структуре для чтения).
 func (s *Store) UpsertLead(l Lead) error {
 	createdAt := l.CreatedAt
 	if createdAt.IsZero() {
@@ -270,11 +286,11 @@ func (s *Store) UpsertLead(l Lead) error {
 		socials_checked = excluded.socials_checked`
 	_, err := s.db.Exec(q,
 		l.RunID, l.Kind, l.Name, l.Niche, marshalStrings(l.Categories),
-		l.Address, l.District, l.Phone,
+		l.Address, "" /* R10: district всегда '' */, l.Phone,
 		marshalStrings(l.Socials), marshalStrings(l.Bookings),
 		l.Rating, l.Reviews, b2i(l.SiteYandex), b2i(l.Site2gis),
 		l.YandexURL, l.TwogisURL, l.Confidence, l.Score, l.Value,
-		l.Tier, l.Why, b2i(l.HasPhone), b2i(l.SentToTg),
+		l.Tier, l.Why, b2i(l.HasPhone), 0, /* R11: sent_to_tg всегда 0 */
 		l.Fingerprint, formatTime(createdAt), l.Solvency,
 		l.SolvencyWhy, timeOrNull(l.LastReviewAt), intOrNull(l.BranchCount),
 		l.SocialsLive, l.SocialsChecked,
