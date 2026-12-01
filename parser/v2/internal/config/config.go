@@ -1,0 +1,210 @@
+// Package config — чтение config.yaml парсера v2.
+//
+// Конфиг v2 — это конфиг v1 плюс добавления V2-SPEC §9 (domains, rate.robots,
+// storage v2, score_path). Секции v1, которых в v2 нет (browser, telegram,
+// quality, storage.raw_jsonl), загрузку не прерывают: они пропускаются, а Load
+// возвращает список предупреждений о них (§2 спеки).
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config — настройки парсера v2. Storage.DB, Storage.ExportDir и ScorePath
+// уже разрешены относительно каталога конфига.
+type Config struct {
+	City         string
+	CitySlug     string
+	YandexRegion string
+	UserAgent    string
+	ScorePath    string
+	Districts    []string
+	Niches       map[string][]string // ниша → рубрики
+	Sources      struct {
+		Yandex bool
+		Twogis bool
+	}
+	Filters struct {
+		MinReviews         int
+		MinRating          float64
+		MaxPages           int
+		IgnoreBookingSites bool
+	}
+	Domains struct {
+		Booking    []string
+		Socials    []string
+		IgnoreSite []string
+	}
+	Rate struct {
+		DelayMS   int
+		JitterMS  int
+		TimeoutMS int
+		Retries   int
+		Robots    bool
+	}
+	Verify struct {
+		Enabled   bool
+		DelayMS   int
+		TimeoutMS int
+		MaxPerRun int
+		CacheDays int
+	}
+	Matching struct {
+		CoordMeters   int
+		NameThreshold float64
+	}
+	Storage struct {
+		DB        string
+		ExportDir string
+	}
+}
+
+// rawConfig — YAML-схема конфига, включая секции v1, которые v2 игнорирует.
+// Указатели нужны, чтобы отличить отсутствующий ключ от нулевого значения.
+type rawConfig struct {
+	City         string   `yaml:"city"`
+	CitySlug     string   `yaml:"city_slug"`
+	YandexRegion string   `yaml:"yandex_region"`
+	UserAgent    string   `yaml:"user_agent"`
+	ScorePath    string   `yaml:"score_path"`
+	Districts    []string `yaml:"districts"`
+	Niches       []struct {
+		Name    string   `yaml:"name"`
+		Rubrics []string `yaml:"rubrics"`
+	} `yaml:"niches"`
+	Sources struct {
+		Yandex bool `yaml:"yandex"`
+		Twogis bool `yaml:"2gis"`
+	} `yaml:"sources"`
+	Filters struct {
+		MinReviews         int     `yaml:"min_reviews"`
+		MinRating          float64 `yaml:"min_rating"`
+		MaxPages           int     `yaml:"max_pages"`
+		IgnoreBookingSites bool    `yaml:"ignore_booking_sites"`
+	} `yaml:"filters"`
+	Domains struct {
+		Booking    []string `yaml:"booking"`
+		Socials    []string `yaml:"socials"`
+		IgnoreSite []string `yaml:"ignore_site"`
+	} `yaml:"domains"`
+	Rate struct {
+		DelayMS   int  `yaml:"delay_ms"`
+		JitterMS  int  `yaml:"jitter_ms"`
+		TimeoutMS int  `yaml:"timeout_ms"`
+		Retries   int  `yaml:"retries"`
+		Robots    bool `yaml:"robots"`
+	} `yaml:"rate"`
+	Verify struct {
+		Enabled   bool `yaml:"enabled"`
+		DelayMS   int  `yaml:"delay_ms"`
+		TimeoutMS int  `yaml:"timeout_ms"`
+		MaxPerRun int  `yaml:"max_per_run"`
+		CacheDays int  `yaml:"cache_days"`
+	} `yaml:"verify"`
+	Matching struct {
+		CoordMeters   int     `yaml:"coord_meters"`
+		NameThreshold float64 `yaml:"name_threshold"`
+	} `yaml:"matching"`
+	Storage struct {
+		DB        string `yaml:"db"`
+		ExportDir string `yaml:"export_dir"`
+		RawJSONL  *bool  `yaml:"raw_jsonl"`
+	} `yaml:"storage"`
+
+	// Игнорируемые секции v1 — нужны только для предупреждений.
+	Quality struct {
+		TierAScore     *float64           `yaml:"tier_a_score"`
+		TierBScore     *float64           `yaml:"tier_b_score"`
+		TelegramLimit  *int               `yaml:"telegram_limit"`
+		MaxSharedPhone *int               `yaml:"max_shared_phone"`
+		NicheValue     map[string]float64 `yaml:"niche_value"`
+	} `yaml:"quality"`
+	Browser  *yaml.Node `yaml:"browser"`
+	Telegram *yaml.Node `yaml:"telegram"`
+}
+
+// Load читает config.yaml по пути path и возвращает настройки и предупреждения
+// о секциях, которые v2 игнорирует. Пути storage и score_path разрешаются
+// относительно каталога конфига.
+func Load(path string) (*Config, []string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("config: чтение %s: %w", path, err)
+	}
+	raw := rawConfig{}
+	raw.Rate.Robots = true // R3: robots.txt уважается по умолчанию
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, nil, fmt.Errorf("config: разбор %s: %w", path, err)
+	}
+
+	base := filepath.Dir(path)
+	cfg := &Config{
+		City:         raw.City,
+		CitySlug:     raw.CitySlug,
+		YandexRegion: raw.YandexRegion,
+		UserAgent:    raw.UserAgent,
+		ScorePath:    resolvePath(base, raw.ScorePath),
+		Districts:    raw.Districts,
+		Niches:       make(map[string][]string, len(raw.Niches)),
+	}
+	for _, n := range raw.Niches {
+		cfg.Niches[n.Name] = n.Rubrics
+	}
+	cfg.Sources.Yandex = raw.Sources.Yandex
+	cfg.Sources.Twogis = raw.Sources.Twogis
+	cfg.Filters.MinReviews = raw.Filters.MinReviews
+	cfg.Filters.MinRating = raw.Filters.MinRating
+	cfg.Filters.MaxPages = raw.Filters.MaxPages
+	cfg.Filters.IgnoreBookingSites = raw.Filters.IgnoreBookingSites
+	cfg.Domains.Booking = raw.Domains.Booking
+	cfg.Domains.Socials = raw.Domains.Socials
+	cfg.Domains.IgnoreSite = raw.Domains.IgnoreSite
+	cfg.Rate.DelayMS = raw.Rate.DelayMS
+	cfg.Rate.JitterMS = raw.Rate.JitterMS
+	cfg.Rate.TimeoutMS = raw.Rate.TimeoutMS
+	cfg.Rate.Retries = raw.Rate.Retries
+	cfg.Rate.Robots = raw.Rate.Robots
+	cfg.Verify.Enabled = raw.Verify.Enabled
+	cfg.Verify.DelayMS = raw.Verify.DelayMS
+	cfg.Verify.TimeoutMS = raw.Verify.TimeoutMS
+	cfg.Verify.MaxPerRun = raw.Verify.MaxPerRun
+	cfg.Verify.CacheDays = raw.Verify.CacheDays
+	cfg.Matching.CoordMeters = raw.Matching.CoordMeters
+	cfg.Matching.NameThreshold = raw.Matching.NameThreshold
+	cfg.Storage.DB = resolvePath(base, raw.Storage.DB)
+	cfg.Storage.ExportDir = resolvePath(base, raw.Storage.ExportDir)
+
+	return cfg, raw.warnings(), nil
+}
+
+// warnings перечисляет секции v1, которые v2 не использует (§2 спеки).
+func (r *rawConfig) warnings() []string {
+	var w []string
+	add := func(condition bool, msg string) {
+		if condition {
+			w = append(w, msg)
+		}
+	}
+	add(r.Browser != nil, "browser: секция игнорируется в v2 (браузер не используется)")
+	add(r.Telegram != nil, "telegram: секция игнорируется в v2 (Telegram отсутствует)")
+	add(r.Storage.RawJSONL != nil, "storage.raw_jsonl: игнорируется в v2")
+	add(r.Quality.TierAScore != nil, "quality.tier_a_score: игнорируется в v2, tier считается по score.yaml.thresholds")
+	add(r.Quality.TierBScore != nil, "quality.tier_b_score: игнорируется в v2, tier считается по score.yaml.thresholds")
+	add(len(r.Quality.NicheValue) > 0, "quality.niche_value: игнорируется в v2, solvency считается строго по score.yaml")
+	add(r.Quality.TelegramLimit != nil, "quality.telegram_limit: не переносится в v2 (Telegram отсутствует)")
+	add(r.Quality.MaxSharedPhone != nil, "quality.max_shared_phone: не переносится в v2 (Telegram отсутствует)")
+	return w
+}
+
+// resolvePath разрешает путь p относительно каталога конфига base.
+// Пустое значение и абсолютный путь возвращаются как есть.
+func resolvePath(base, p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(base, p)
+}
