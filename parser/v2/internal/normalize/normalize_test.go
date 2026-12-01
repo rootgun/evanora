@@ -164,12 +164,14 @@ func TestFingerprintV1(t *testing.T) {
 }
 
 // TestFingerprintR4 проверяет канонизацию R4: телефон — лексикографический
-// минимум списка, поэтому порядок телефонов не влияет; одиночный телефон
-// даёт тот же ключ, что v1.
+// минимум нормализованных телефонов, поэтому ни порядок, ни формат не влияют;
+// одиночный телефон даёт тот же ключ, что v1.
 func TestFingerprintR4(t *testing.T) {
 	const name, address = "Аймеди", "село Усады, Счастливая ул., 11"
 	phones := []string{"79297614777", "79033052390"}
 	got := Fingerprint(name, address, phones)
+	// R4-ключ вычислен по формуле, не из эталонной БД (min нормализованных
+	// телефонов = «79033052390»).
 	if got != "306ef52c224f5b0b059a5277f14ae10c" {
 		t.Errorf("Fingerprint(Аймеди) = %q, ожидалось %q", got, "306ef52c224f5b0b059a5277f14ae10c")
 	}
@@ -191,14 +193,29 @@ func TestFingerprintR4(t *testing.T) {
 	}
 }
 
-// TestFingerprintEmptyFallback проверяет фолбэк v1 для пустой нормализованной
-// склейки (дизассемблер Fingerprint): hash(lower(trimspace(raw-склейка))).
-func TestFingerprintEmptyFallback(t *testing.T) {
-	// Name("ООО") = "", Address("") = "", Phone("") = "" → склейка "||"
-	// состоит из разделителей, поэтому хэшируется lower("ООО||") = "ооо||".
+// TestFingerprintR4MixedFormats проверяет, что Fingerprint нормализует телефоны
+// внутри (V2-SPEC §4): ключ инвариантен к формату и порядку, минимум берётся
+// по нормализованным значениям.
+func TestFingerprintR4MixedFormats(t *testing.T) {
+	const name, address = "Aitan Babayeva", "Улица Адоратского, 27, Казань"
+	mixed := Fingerprint(name, address, []string{"779625627086", "89033052390"})
+	normalized := Fingerprint(name, address, []string{"79033052390", "79625627086"})
+	if mixed != normalized {
+		t.Errorf("формат/порядок телефонов изменил результат: %q != %q", mixed, normalized)
+	}
+	// Минимальный нормализованный телефон — «79033052390».
+	if want := FingerprintV1(name, address, "79033052390"); mixed != want {
+		t.Errorf("Fingerprint = %q, ожидался ключ от min-телефона %q", mixed, want)
+	}
+}
+
+// TestFingerprintDegenerate проверяет вырожденный вход: все части пусты →
+// склейка «||», хэш считается по формуле без фолбэков (RECON §2).
+func TestFingerprintDegenerate(t *testing.T) {
+	// hex(sha256("||")[:16]) — вычислено по формуле, не из эталонной БД.
 	got := Fingerprint("ООО", "", []string{""})
-	if want := "798020ecce0dd6cb5e3602d7160cd492"; got != want {
-		t.Errorf("Fingerprint(пустое имя) = %q, ожидалось %q", got, want)
+	if want := "565d240f5343e625ae579a4d45a770f1"; got != want {
+		t.Errorf("Fingerprint(пустые части) = %q, ожидалось %q", got, want)
 	}
 }
 

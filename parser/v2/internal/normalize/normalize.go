@@ -210,8 +210,9 @@ func min3(a, b, c int) int {
 	return m
 }
 
-// Fingerprint — канонизация R4: firstPhone — лексикографический минимум
-// нормализованных телефонов, поэтому порядок списка не влияет на ключ.
+// Fingerprint — канонизация R4: firstPhone — лексикографический минимум по
+// нормализованным телефонам (входные телефоны прогоняются через Phone;
+// V2-SPEC §4), поэтому ни формат, ни порядок списка не влияют на ключ.
 // Формула хэша — та же, что v1 (FingerprintV1).
 func Fingerprint(name, address string, phones []string) string {
 	first := ""
@@ -223,17 +224,12 @@ func Fingerprint(name, address string, phones []string) string {
 	return FingerprintV1(name, address, first)
 }
 
-// FingerprintV1 — формула v1 (RECON §2):
+// FingerprintV1 — формула v1 (RECON §2) без фолбэков:
 // hex(sha256(Name(name)+"|"+Address(address)+"|"+Phone(firstPhone))[0:16]),
 // 32 hex-символа. firstPhoneRaw — первый телефон источника (до нормализации).
-//
-// Краевой случай из дизассемблера v1: если склейка состоит только из
-// разделителей «| », хэшируется lower(trimspace(raw-склейка)).
+// Вырожденный вход (все части пусты) даёт sha256("||") — детерминированно.
 func FingerprintV1(name, address, firstPhoneRaw string) string {
 	src := strings.Join([]string{Name(name), Address(address), Phone(firstPhoneRaw)}, "|")
-	if strings.Trim(src, "| ") == "" {
-		src = strings.ToLower(strings.TrimSpace(name + "|" + address + "|" + firstPhoneRaw))
-	}
 	sum := sha256.Sum256([]byte(src))
 	return hex.EncodeToString(sum[:16])
 }
