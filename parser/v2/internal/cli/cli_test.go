@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -95,6 +97,17 @@ func TestUnknownFlagReturns2(t *testing.T) {
 	code, _, _ := runCLI("status", "-bogus")
 	if code != 2 {
 		t.Fatalf("код = %d, ожидалось 2", code)
+	}
+}
+
+func TestRubricFlagRepeatable(t *testing.T) {
+	fs, opts := newFlagSet("run", io.Discard)
+	if err := fs.Parse([]string{"-rubric", "a", "-rubric", "b"}); err != nil {
+		t.Fatalf("разбор флагов: %v", err)
+	}
+	want := stringList{"a", "b"}
+	if !slices.Equal(opts.rubric, want) {
+		t.Fatalf("-rubric собрал %q, ожидалось %q", opts.rubric, want)
 	}
 }
 

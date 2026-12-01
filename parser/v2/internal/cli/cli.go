@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
 const (
@@ -20,10 +21,21 @@ const (
 type options struct {
 	config     string
 	runID      int
-	rubric     string
+	rubric     stringList
 	source     string
 	maxPages   int
 	minReviews int
+}
+
+// stringList — повторяемый строковый флаг: каждое вхождение -rubric
+// добавляется в список, значения не перезаписывают друг друга.
+type stringList []string
+
+func (l *stringList) String() string { return strings.Join(*l, ",") }
+
+func (l *stringList) Set(v string) error {
+	*l = append(*l, v)
+	return nil
 }
 
 // Main — точка входа CLI; возвращает код выхода процесса.
@@ -46,16 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	var opts options
-	fs := flag.NewFlagSet("parser-v2 "+cmd, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { usage(stderr) }
-	fs.StringVar(&opts.config, "config", "config.yaml", "путь к config.yaml")
-	fs.IntVar(&opts.runID, "run", 0, "run_id (0 = последний прогон)")
-	fs.StringVar(&opts.rubric, "rubric", "", "рубрики через запятую")
-	fs.StringVar(&opts.source, "source", "both", "источник: yandex|2gis|both")
-	fs.IntVar(&opts.maxPages, "max-pages", 0, "максимум страниц на рубрику (0 = из конфига)")
-	fs.IntVar(&opts.minReviews, "min-reviews", 0, "минимум отзывов (0 = из конфига)")
+	fs, opts := newFlagSet(cmd, stderr)
 	if err := fs.Parse(args[1:]); err != nil {
 		return exitUsage
 	}
@@ -69,7 +72,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return exitStub
 }
 
+// newFlagSet собирает набор флагов команды; run и тесты используют его.
+func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, *options) {
+	opts := &options{}
+	fs := flag.NewFlagSet("parser-v2 "+cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { usage(stderr) }
+	fs.StringVar(&opts.config, "config", "config.yaml", "путь к config.yaml")
+	fs.IntVar(&opts.runID, "run", 0, "run_id (0 = последний прогон)")
+	fs.Var(&opts.rubric, "rubric", "рубрики для обхода; флаг можно повторять")
+	fs.StringVar(&opts.source, "source", "both", "источник: yandex|2gis|both")
+	fs.IntVar(&opts.maxPages, "max-pages", 0, "максимум страниц на рубрику (0 = из конфига)")
+	fs.IntVar(&opts.minReviews, "min-reviews", 0, "минимум отзывов (0 = из конфига)")
+	return fs, opts
+}
+
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "использование: parser-v2 <run|status|recompute|export> [флаги]")
-	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric a,b -source yandex|2gis|both -max-pages N -min-reviews N")
+	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric R (можно повторять) -source yandex|2gis|both -max-pages N -min-reviews N")
 }
