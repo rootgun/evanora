@@ -317,6 +317,36 @@ func TestScoreAddressEmptyGuard(t *testing.T) {
 	}
 }
 
+// TestScoreEmptyNamesGuard — guard вырожденных записей: пустое нормализован-
+// ное имя любой из сторон не даёт имя-зависимых методов. Без guard они
+// появлялись из-за Similarity("", "") == 1 (задокументировано в normalize)
+// и DistanceMeters(0,0,0,0) == 0: Score(Org{}, Org{}) давал ложный
+// coords+name 0.93 (ревью Task 8, Critical).
+func TestScoreEmptyNamesGuard(t *testing.T) {
+	base := [2]float64{55.79, 49.13}
+
+	// Две пустые Org: без guard — coords+name 0.93/matched.
+	if got := Score(store.Org{}, store.Org{}, 40, 0.8); got != (Result{}) {
+		t.Errorf("Score(Org{}, Org{}) = %+v, ожидался нулевой Result", got)
+	}
+
+	// Две безымянные Org на ~300 м: без guard — name+near 0.72/ambiguous.
+	a := store.Org{Name: "   ", Address: "ул. Баумана, 1", Lat: base[0], Lon: base[1]}
+	b := store.Org{Name: "«»", Address: "ул. Пушкина, 7", Lat: base[0] + latDelta(300), Lon: base[1]}
+	if got := Score(a, b, 40, 0.8); got != (Result{}) {
+		t.Errorf("Score(безымянные, 300 м) = %+v, ожидался нулевой Result", got)
+	}
+
+	// Равный телефон при пустых именах — phone-ветка выше guard'а и имён
+	// не касается: phone 0.98/matched сохраняется.
+	ph := []string{"79001234567"}
+	if got := Score(store.Org{Phones: ph}, store.Org{Phones: []string{"8-900-123-45-67"}}, 40, 0.8); got != (Result{
+		Confidence: ConfPhone, Method: MethodPhone, Status: StatusMatched,
+	}) {
+		t.Errorf("Score(пустые имена, равный телефон) = %+v, ожидался phone", got)
+	}
+}
+
 // TestScoreSymmetric — Score симметричен: перестановка аргументов не меняет
 // результат (все условия таблицы симметричны).
 func TestScoreSymmetric(t *testing.T) {

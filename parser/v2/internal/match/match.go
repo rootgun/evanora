@@ -13,7 +13,9 @@
 //	address+name    has_site   0.95/0.80  адреса равны; 0.95 при Similarity ≥
 //	                                      nameThreshold, иначе 0.80 (weakname)
 //	name+near       ambiguous  0.72       Similarity ≥ nameThreshold, дистанция ≤500 м
-//	(нет пары)      —          0          Method "", Status ""
+//	(нет пары)      —          0          Method "", Status "" — в том числе
+//	                                      пустое нормализованное имя любой из
+//	                                      сторон (guard вырожденных записей)
 //
 // Приоритет методов (V2-SPEC §3): phone > coords+name > coords+weakname >
 // address+name > phone+near > name+near — берётся первый подходящий метод.
@@ -106,6 +108,14 @@ func Score(a, b store.Org, coordMeters int, nameThreshold float64) Result {
 	}
 
 	nameA, nameB := nameOf(a), nameOf(b)
+	// Guard вырожденных записей: пустое нормализованное имя любой из
+	// сторон не даёт имя-зависимых методов — иначе Similarity("", "") == 1
+	// (задокументировано в normalize) давал ложные coords+name/name+near
+	// для безымянных пар (ревью Task 8, Critical). Phone-ветка выше —
+	// равенство телефонов от имён не зависит.
+	if nameA == "" || nameB == "" {
+		return Result{}
+	}
 	sim := normalize.Similarity(nameA, nameB)
 	strong := sim >= nameThreshold
 	weak := sharesBrandKey(nameA, nameB)
