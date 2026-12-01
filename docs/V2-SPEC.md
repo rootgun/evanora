@@ -9,19 +9,24 @@
 | # | Решение |
 |---|---|
 | R1 | `site_checks.key` = `sha256(query)[:32 hex]`, кэш с нуля; совместимость ключей с v1 не нужна. Движок — DuckDuckGo Lite, как v1 |
-| R2 | Формула score/value v1 НЕ дизассемблируется. Единственная формула — solvency по score.yaml; `score = solvency`, `value = solvency`; tier: A ≥60, B 45–59.9, C <45 или нет телефона; пороги из `score.yaml.thresholds` (work=60, queue=45). Отклонение от v1-значений — в PARITY.md (Ф7) |
+| R2 | Формула score/value v1 НЕ дизассемблируется. Единственная формула — solvency по score.yaml; `score = solvency`, `value = solvency`; tier: A ≥60, B [45, 60), C <45 или нет телефона; пороги из `score.yaml.thresholds` (work=60, queue=45). Отклонение от v1-значений — в PARITY.md (Ф7) |
 | R3 | robots.txt уважать как v1; флаг `rate.robots` (default true) в config |
-| R4 | fingerprint v1 проверен независимо (2000/2000). v2: перед расчётом телефоны канонизируются — `sortedPhones[0]` (лексико-графическая сортировка нормализованных телефонов); отклонение от v1 задокументировано в §4 |
+| R4 | fingerprint v1 проверен независимо (11528/11528 по полной эталонной БД). v2: перед расчётом телефоны канонизируются — `sortedPhones[0]` (лексико-графическая сортировка нормализованных телефонов); отклонение от v1 задокументировано в §4 |
 | R5 | Порог min_reviews/min_rating в двух точках: (а) при постановке detail в очередь, (б) финально при создании лида и во всех экспортах. Доказательство необходимости (б): в v1 3513 детализированных orgs оказались ниже порога |
 | R6 | Яндекс list: оба вида list-джобов — базовые (`rubric#page`, payload без query) и районные (`rubric@query#page`, query=`rubric+" "+district`). В эталоне run≥10: базовых 9308, районных 27831 |
 | R7 | summary.json: пути файлов относительно `storage.export_dir`, без хардкода `/opt` |
 | R8 | CLI `status`: JSON-вывод по образцу stats из summary.json |
-| R9 | Множитель no_own_site — строго по флагам источников: site_yandex=0 && site_2gis=0 → ×1.15. Результат site_checks В УСЛОВИЕ НЕ ВХОДИТ (site_checks — подтверждение/кэш для why и отчётов, на solvency не влияет) |
-| R10 | Старые поля — без изменений: `phone` — в порядке источника (v1); `district` — всегда `''` (как v1: во всех 11528 лидах пусто). Сортировка телефонов — ТОЛЬКО внутри fingerprint (R4). Вопрос приоритета района отпадает (район никуда не пишется) |
-| R11 | `sent_to_tg` — поле остаётся в формате JSON/CSV со значением всегда false/0; `sent_at` — всегда пусто/NULL; слово «байт-совместимость» для этого не используется: эталонные 623 true — известное отклонение v2, фиксируется в PARITY. Поле существует ради 1:1-структуры экспортов, а не значений |
-| R12 | socials — строго score.yaml («живые 1.0 / мёртвые 0.4 / нет 0»): живость ссылок ПРОВЕРЯЕТСЯ HTTP-запросами в фазе verify: 2xx/3xx → 1.0; 4xx/5xx/ошибка сети → 0.4; ссылок нет → 0; не проверены (лимит/сбой фазы) → 0 + предупреждение в why |
-| R13 | why: шаблон «потенциал N/100» заменён на «solvency X/{max}», где X = solvency как есть, max = scale × (1.15 если нет своего сайта, иначе 1.00) — т.е. /115 или /100 |
-| R14 | Порядок пайплайна: tier/solvency/why считаются ОДИН раз, в фазе solvency, ПОСЛЕ verify (verify поставляет site_checks и живость socials, влияющие на why). Пересчётов и второго прохода нет |
+| R9 | Множитель no_own_site — строго по флагам источников: site_yandex=0 && site_2gis=0 → ×1.15. Результат site_checks В УСЛОВИЕ НЕ ВХОДИТ (site_checks — только отчёт/status; на solvency и why не влияет) |
+| R10 | Старые поля — без изменений: `phone` — в порядке источника (v1); `district` — всегда `''` (как v1: во всех 11528 лидах пусто). Сортировка телефонов — ТОЛЬКО внутри fingerprint (R4) и verify-query (§11a); в поле phone лида — порядок источника (v1). Вопрос приоритета района отпадает (район никуда не пишется) |
+| R11 | `sent_to_tg` — поле остаётся в JSON-экспортах и схеме БД со значением всегда false/0; `sent_at` — всегда пусто/NULL; слово «байт-совместимость» для этого не используется: эталонные 623 true — известное отклонение v2, фиксируется в PARITY. Поле существует ради 1:1-структуры экспортов, а не значений |
+| R12 | socials — строго score.yaml (подтверждено человеком 2026-12-01): живость проверяется HTTP в verify; есть ≥1 живая (2xx/3xx) → 1.0; есть проверенные и все мёртвые (404/410/NXDOMAIN) → 0.4; ссылок нет → 0; не проверены (403/429/timeout — анти-бот/сеть; лимит; verify.enabled=false) → 0 + предупреждение. Результат хранится в leads (socials_live, socials_checked) для recompute и в кэше social_checks |
+| R13 | why: шаблон «потенциал N/100» заменён на «solvency X/{max}», где X = solvency как есть, max = scale × multiplier.no_own_site × Σ(весов), если нет своего сайта; иначе scale × Σ(весов); при текущем score.yaml это 115/100, но значения считаются из файла, не хардкодятся |
+| R14 | Порядок пайплайна: tier/solvency/why считаются ОДИН раз, в фазе solvency, ПОСЛЕ verify (verify поставляет живость socials (влияет на why) и site_checks (только отчёт/status)). Пересчётов и второго прохода нет |
+
+R9–R14 подтверждены человеком 2026-12-01 в редакции ревью Ф1 (волна 2,
+§6 V2-SPEC-REVIEW.md); R12 — вариант «строго score.yaml» с хранением живости
+(social_checks + leads.socials_live/socials_checked). Журнал решений —
+docs/DECISIONS.md.
 
 ---
 
@@ -57,7 +62,7 @@
 | quality.niche_value | **не используется** для solvency (R2: строго score.yaml niches). В v2 при старте — предупреждение, если заполнено |
 | domains (НОВОЕ, §9) | три списка для LinkKind/has_site: `booking`, `socials`, `ignore_site` — точное совпадение хоста или суффикс-домен `*.{домен}` |
 | quality.telegram_limit / max_shared_phone | не переносятся (Telegram отсутствует) |
-| verify.enabled/delay_ms/timeout_ms/max_per_run/cache_days | site_checks: DDG Lite; пауза 2000 мс; timeout 12 с; не более 100 новых проверок за прогон; кэш по key с TTL cache_days (свежесть по checked_at) |
+| verify.enabled/delay_ms/timeout_ms/max_per_run/cache_days | site_checks: DDG Lite + живость socials (§11a); пауза 2000 мс; timeout 12 с; не более 100 новых проверок суммарно за прогон (site_checks + socials); кэш по key с TTL cache_days (свежесть по checked_at) |
 | rate.delay_ms / jitter_ms / timeout_ms / retries | HTTP: пауза delay±jitter между запросами источника; timeout на запрос; до retries попыток с бэкоффом; после retries — запись в errors и джоб в failed |
 | rate.robots (НОВОЕ, R3) | default true; уважать robots.txt (Disallow для нашего UA; кэш robots на время прогона). false — не проверять |
 | score_path | путь к score.yaml (относительно каталога config) |
@@ -131,7 +136,8 @@ fingerprint = hex( sha256(fpSource)[0:16] )      // 32 hex-символа
 `ооо оао зао пао ао ип нко фгуп муп гуп`, Join " ", `\s+`→" ";
 Address: 24 пары-синонима → пробел, затем посимвольно, `\s+`→" ";
 Phone: `\D+`→"", ветки 11/12/10 цифр). Тест-фикстуры — три эталонных лида
-из RECON (Шоколад, Aitan run6, Aitan run4) + сверка на 2000 лидов эталонной БД.
+из RECON (Шоколад, Aitan run6, Aitan run4) + полная сверка по эталонной БД
+(11528/11528).
 
 **Отклонение от v1 (документировано, R4):** v1 брал первый телефон из
 `strings.Split(phonesRaw, ",")[0]` в порядке источника. v2 берёт
@@ -153,18 +159,18 @@ Phone: `\D+`→"", ветки 11/12/10 цифр). Тест-фикстуры — 
 | run_id | INTEGER | текущий прогон |
 | kind | `single` \| `both` | single = один источник; both = matched-пара |
 | name, niche, address, district | TEXT | orgs; **district — всегда `''` (R10, как v1)**; районные list-джобы используются только для охвата поиска, район никуда не пишется |
-| phone | TEXT | нормализованные телефоны через `, ` **в порядке источника (R10, как v1)**; сортировка — только внутри fingerprint (R4) |
+| phone | TEXT | нормализованные телефоны через `, ` **в порядке источника (R10, как v1)**; сортировка — только внутри fingerprint (R4) и verify-query (§11a); в поле phone лида — порядок источника (v1) |
 | rating | REAL | карточка/сниппет |
 | reviews | INTEGER | карточка/сниппет |
 | site_yandex, site_2gis | 0/1 | наличие своего сайта по источнику |
 | yandex_url, twogis_url | TEXT | card_url (в JSON экспорта ключ `2gis_url`) |
 | confidence | REAL | из matches (таблица RECON §1), 0 для single |
 | score, value | REAL | **= solvency** (R2) |
-| tier | `A`\|`B`\|`C` | R2: A ≥ work(60), B 45–59.9, C <45 или нет телефона |
+| tier | `A`\|`B`\|`C` | R2: A ≥ work(60), B [45, 60), C <45 или нет телефона |
 | why | TEXT | части через ` · ` (RECON §7): `нет сайта на Яндексе и в 2ГИС`, `нет сайта на Яндексе, 2ГИС не подтвердил`, `нет сайта в 2ГИС, Яндекс не подтвердил`, `· N отзывов · рейтинг R · телефон прямой`, `· есть соцсети или онлайн-запись`, финал — **`· solvency X/{max}` (R13)** вместо «потенциал N/100» |
 | has_phone | 0/1 | есть нормализованный телефон |
 | sent_to_tg | 0/1 | всегда 0 (R11: поле структуры v1, в v2 не заполняется никогда) |
-| sent_at | TEXT | всегда `''`/NULL (R11: как v1-формат, не заполняется) |
+| sent_at | TEXT | только БД (NULL), всегда `''`/NULL (R11: как v1-формат, не заполняется); в JSON/CSV-экспорты не входит (в v1 ключа не было — RECON §9) |
 | fingerprint | TEXT 32 hex | §4 |
 | socials, bookings, categories | JSON-массивы TEXT | классификация LinkKind (RECON §5) |
 | created_at | RFC3339 UTC `Z` | |
@@ -172,6 +178,8 @@ Phone: `\D+`→"", ветки 11/12/10 цифр). Тест-фикстуры — 
 | solvency_why | TEXT | формулировки §6 |
 | **last_review_at** | TEXT RFC3339 или NULL | NEW: дата последнего отзыва из карточки источника, если источник отдаёт; иначе NULL + предупреждение в solvency_why («нет данных о свежести») |
 | **branch_count** | INTEGER или NULL | NEW: число точек/филиалов, если определяется из данных источника (напр. регэксп «филиал» у 2ГИС, счётчик адресов сети у Яндекса); NULL, если не определяется |
+| **socials_live** | INTEGER | NEW (R12): число живых ссылок из verify (кэш — social_checks, §8); только БД, в экспорты не входит |
+| **socials_checked** | INTEGER | NEW (R12): число проверенных ссылок; только БД, в экспорты не входит |
 
 ### orgs: схема v1 + `last_review_at TEXT` и `branch_count INTEGER` (NULL).
 Поля заполняются из карточек; если источник не отдаёт — NULL (не выдумывать).
@@ -182,8 +190,15 @@ solvency_why лида и в отчёте прогона.
 `threshold.Pass(reviews, rating) = reviews ≥ min_reviews && rating ≥ min_rating`
 (границы включительные). Применяется ровно в двух точках R5; экспорты не
 дублируют логику — используют результат точки (б), записанный в leads.
-В v1 второй точки не было — последствие: 3513 orgs ниже порога в БД v1 и
-1548 single-лидов с reviews<50 в ранних прогонах (исторический факт RECON).
+Обоснование точки (б): 3513 детализированных orgs в БД v1 ниже порога — данные
+карточки отличаются от сниппета, по которому джоб ставился в очередь (SQL:
+details_fetched=1 AND (reviews<50 OR rating<4.0)). Дополнительно: в прогонах
+1–4 (порог 10/0, config.yaml.bak-20261101) создано
+1562 лида ниже текущего порога — 1548 с reviews<50 (1501 single + 47 both),
+вынесены postproc в карантин; с прогона 5 (порог 50/4.0) фильтр при создании
+лида работал: 188 безсайтовых оргов ниже порога → 0 лидов. Источник:
+parser/postproc/internal/threshold/threshold.go и SQL по
+leads_quarantine/orgs.
 
 ## 6. Solvency — строго score.yaml (R2)
 
@@ -202,20 +217,25 @@ solvency = Σ(признак × вес) × multiplier.no_own_site × scale
 |---|---|---|
 | reviews | `log10(n)/2.5`, потолок 1.0; n=0 → 0 | (n всегда есть) |
 | rating | `(r − 3.5)/1.5` — без клэмпа (min_rating=4.0 гарантирует >0) | — |
-| freshness | last_review_at: ≤30 дн = 1.0; ≤90 = 0.6; ≤180 = 0.3; иначе 0 | NULL → 0 + `свежесть — нет данных о дате последнего отзыва (0)` || niche | значение `score.yaml niches[niche]` | нет значения (в т.ч. пустая секция) → 0 + `ниша «X» отсутствует в score.yaml — 0` |
+| freshness | last_review_at: ≤30 дн = 1.0; ≤90 = 0.6; ≤180 = 0.3; иначе 0 | NULL → 0 + `свежесть — нет данных о дате последнего отзыва (0)` |
+| niche | значение `score.yaml niches[niche]` | нет значения (в т.ч. пустая секция) → 0 + `ниша «X» отсутствует в score.yaml — 0` |
 | size | branch_count: 1 = 0.3; 2–3 = 0.6; ≥4 = 1.0; 0 = 0 | NULL → 0 + `точки — нет данных о числе точек (0)` |
 | reachability | телефон+мессенджер = 1.0; только телефон = 0.6; только мессенджер = 0.6 (документированное дополнение, у score.yaml не специфицировано); нет ни того ни другого = 0 | — |
-| socials | R12, строго score.yaml: ссылки отсутствуют → 0; проверены живыми (HTTP 2xx/3xx) → 1.0; проверены мёртвыми (4xx/5xx/DNS/timeout) → 0.4; не проверены (лимит verify/сбой фазы) → 0 + предупреждение в why |
+| socials | R12, строго score.yaml (подтверждено человеком 2026-12-01): живость проверяется HTTP в verify; есть ≥1 живая (2xx/3xx) → 1.0; есть проверенные и все мёртвые (404/410/NXDOMAIN) → 0.4; ссылок нет → 0; не проверены (403/429/timeout — анти-бот/сеть; лимит; verify.enabled=false) → 0 + предупреждение в why. Результат хранится в leads (socials_live, socials_checked) для recompute и в кэше social_checks |
 | множитель | нет своего сайта → ×1.15 (R9: строго site_yandex=0 && site_2gis=0; site_checks в условие не входит) | — |
 
 why-формулировки — совместимы со стилем v1 (русские подписи: отзывы, рейтинг,
 свежесть, ниша, точки, доступность, соцсети). Шаблон «потенциал N/100» v1
 заменён (R13): `· solvency X/{max}` — X = solvency как есть, max = scale ×
-(1.15 если нет своего сайта, иначе 1.00). Пример разложения:
+multiplier.no_own_site × Σ(весов), если нет своего сайта; иначе scale ×
+Σ(весов); при текущем score.yaml это 115/100, но значения считаются из файла,
+не хардкодятся. Пример разложения:
 ```
 отзывы 0.71×0.25 (отзывов 59) · рейтинг 0.93×0.15 (рейтинг 4.9) ·
-свежесть — нет данных о дате последнего отзыва (0) · ниша — … (0) · … ·
-нет своего сайта ×1.15 · итог 72.3/115
+свежесть — нет данных о дате последнего отзыва (0) · ниша — отсутствует в
+score.yaml (0) · точки 0.6×0.10 (2 точки) · доступность 0.6×0.10 (только
+телефон) · соцсети 1.0×0.10 (живые) · нет своего сайта ×1.15 · итог 61.8/115
+(при текущем score.yaml)
 ```
 Точное текстовое сходство с v1 не требуется (формула другая), требуется
 содержательность: каждый нулевой/нулевой-по-причине признак объяснён.
@@ -239,7 +259,7 @@ why-формулировки — совместимы со стилем v1 (ру
   категории/соцсети/букерсы — join ", ".
   Состав строк (как v1): tier_* — has_phone и tier=X, сортировка score DESC,
   id ASC; leads.csv — has_phone; single_source.csv — has_phone и kind=single
-  (в v1: 517 из 568 лидов прогона 24); incomplete.csv — passing без телефона;
+  (в v1: 510 из 568 — 517 single, из них 7 без телефона); incomplete.csv — passing без телефона;
   all_leads.csv — все passing.
 - `errors.csv` — `stage;source;ref;message;created_at` (с BOM U+FEFF, как v1).
 - `ambiguous.csv` — `yandex_name;yandex_phone;yandex_url;2gis_name;2gis_phone;2gis_url;confidence;method` (с BOM).
@@ -248,7 +268,7 @@ why-формулировки — совместимы со стилем v1 (ру
   phones(omitempty), socials(omitempty), bookings(omitempty), rating, reviews,
   site_yandex, site_2gis, yandex_url, **2gis_url**, confidence, score, value,
   tier, why, has_phone, fingerprint, sent_to_tg(← всегда false, R11),
-  sent_at(← всегда пусто, R11), created_at, solvency, solvency_why) + в конец
+  created_at, solvency, solvency_why) + в конец
   `last_review_at`, `branch_count`. leads.json — только has_phone;
   leads.jsonl — все passing.
 - `site_briefs.jsonl` — состав строк: все has_phone-лиды (те же, что в
@@ -274,17 +294,25 @@ why-формулировки — совместимы со стилем v1 (ру
 
 ## 8. Схема БД v2 (`data/v2.db`)
 
-Обязательные таблицы: `runs, jobs, orgs, matches, leads, errors, site_checks`
-(схемы v1, см. RECON §1) + `leads_quarantine` (наш слой, переносится).
+Обязательные таблицы: `runs, jobs, orgs, matches, leads, errors, site_checks,
+social_checks` (схемы v1, см. RECON §1; social_checks — новая, см. ниже) +
+`leads_quarantine` (наш слой, переносится; схема = leads, включая новые поля
+last_review_at, branch_count, socials_live, socials_checked и
+solvency REAL NOT NULL DEFAULT 0 + solvency_why).
 Не переносить: `outcomes`, `sent_phones` (задокументированы в RECON).
 Изменения схемы v2:
 - orgs: UNIQUE(source, source_id) глобально; + `last_review_at TEXT`, `branch_count INTEGER`;
-- leads: UNIQUE(fingerprint); + `last_review_at TEXT`, `branch_count INTEGER`;
+- leads: UNIQUE(fingerprint); + `last_review_at TEXT`, `branch_count INTEGER`,
+  `socials_live INTEGER`, `socials_checked INTEGER` (для recompute; в экспорты
+  не входят);
   `solvency REAL NOT NULL DEFAULT 0` (в v2 не бывает NULL/−1, см. §5);
   `sent_to_tg/sent_at` остаются в схеме, не заполняются (R11);
 - matches: UNIQUE(yandex_org_id, twogis_org_id);
 - jobs: схема v1 (UNIQUE(run_id, kind, source, ref), idx_jobs_claim);
 - site_checks: key = sha256(query)[:32], UNIQUE(key), кэш с нуля.
+- NEW social_checks: key TEXT PK = sha256(url)[:32 hex], status TEXT
+  ('alive'|'dead'|'unchecked'), checked_at TEXT; кэш с нуля, TTL
+  verify.cache_days (как site_checks).
 SQLite без CGO — modernc.org/sqlite (как v1).
 
 ## 9. Изменения config.yaml (дополнения v2)
@@ -411,7 +439,7 @@ parser/v2/
   internal/store/             schema v2 (§8), upsert-ы, ошибки, site_checks
   internal/score/             чтение score.yaml (Spec), веса по имени
   internal/solvency/          формула §6 (строго score.yaml), why
-  internal/verify/            DDG Lite site_checks (R1), кэш, лимиты
+  internal/verify/            DDG Lite site_checks (R1), живость socials (R12), кэш, лимиты
   internal/export/            все файлы §7 (1:1), Report
   internal/cli/               команды §11
 ```
@@ -433,13 +461,18 @@ scraper2 export    -config config.yaml [-run N]
 { "city": "...", "status": "running|finished", "started_at": "...",
   "finished_at": "...|null", "stats": { orgs, orgs_yandex, orgs_2gis, details,
   leads, incomplete, single, tier_a, tier_b, tier_c, sent_tg:0, pending_jobs,
-  failed_jobs, site_checks: {found, not_found, inconclusive, skipped} } }
+  failed_jobs, site_checks: {found, not_found, inconclusive, skipped},
+  "social_checks": { "alive": N, "dead": N, "unchecked": N } } }
 ```
-  (files пуст в status, заполняется в summary.json; -run N — по прогону,
-  без — последний; site_checks — только сводка в лог/статус, не в summary.json).
+  (status НЕ содержит files — files только в summary.json (R7/R8); -run N — по
+  прогону, без — последний; site_checks и social_checks — только сводка в
+  лог/статус, не в summary.json).
 - `recompute`: пересчитать solvency/tier/why для лидов прогона (или последнего)
   и перегенерировать все экспорты; без парсинга и без verify (аналог
-  postproc recompute).
+  postproc recompute); по данным в leads, включая сохранённые
+  socials_live/socials_checked (R12); при непустых socials и socials_checked=0
+  → признак 0 + предупреждение «соцсети: не проверены»;
+  кэш social_checks при recompute НЕ читается (свежесть не гарантирована).
 - `export`: только перегенерация экспортов по лидам прогона.
 - Флагов `-telegram`, `-once`, `-interval`, `-v` нет (нет TG/демона);
   периодические прогоны — cron на VPS.
@@ -474,17 +507,14 @@ scraper2 export    -config config.yaml [-run N]
   прогона и в `status` (см. выше). На solvency и why НЕ влияет (R9).
   Назначение фазы: подтверждение отсутствия сайта для отчёта.
 
-**Подфаза socials (R12)** — для passing-лидов с непустым socials:
-- каждая ссылка — HEAD (при 405/403 → повтор GET тем же клиентом), timeout
-  `verify.timeout_ms`, пауза `verify.delay_ms`, без ретраев;
-- 2xx/3xx → «живая»; 4xx/5xx/DNS/timeout → «мёртвая»;
-- признак socials: все мёртвы → 0.4; есть ≥1 живая → 1.0; ссылок нет → 0;
-  не проверены (лимит/сбой) → 0 + предупреждение в why;
-- лимит проверок на прогон: тот же бюджет verify.max_per_run (100) суммарно
-  с site_checks; приоритет — site_checks, socials — по остатку;
-- результат живости кэшируется в site_checks (key = sha256(url)[:32], тот же
-  TTL); в leads не пишется — значение используется только solvency-фазой
-  текущего прогона и объясняется в why («соцсети: N живых из M»).
+**Подфаза socials (R12 — подтверждено человеком 2026-12-01, строго score.yaml)** — для passing-лидов с непустым socials:
+- единица бюджета — ССЫЛКА (не лид): 1 проверка = 1 ссылка; бюджет общий с site_checks (verify.max_per_run, 100), приоритет site_checks, socials — по остатку;
+- детерминированный порядок: лиды по id ASC, ссылки в порядке массива socials — результат не зависит от порядка обхода;
+- каждая ссылка: HEAD (при 405 → повтор GET тем же клиентом), timeout verify.timeout_ms, пауза verify.delay_ms, без ретраев;
+- статусы: alive (HTTP 2xx/3xx); dead — только 404/410 и NXDOMAIN; unchecked — все прочие не-2xx/3xx ответы и сетевые ошибки (403/429/timeout, 400/401, 5xx, DNS-сбои кроме NXDOMAIN), а также лимит и verify.enabled=false;
+- признак socials: ссылок нет → 0; есть ≥1 alive → 1.0; есть проверенные, alive=0, unchecked=0 → 0.4 (все мёртвые); alive=0 и unchecked>0 → 0 + предупреждение «соцсети: проверены не все (живых A, мёртвых D, непроверенных U из M)»;
+- хранение: кэш social_checks (key = sha256(url)[:32 hex], TTL cache_days) + результат фазы В LEADS: socials_live (число alive), socials_checked = alive + dead (непроверенные ссылки не входят) — для recompute; в экспорты не входят; от этого зависит корректность recompute в смешанном случае;
+- verify.enabled=false → все ссылки unchecked → признак 0 + предупреждение; зависимость solvency от флага — задокументированное поведение.
 
 ## 12. Тесты (обязательные к Ф7)
 
@@ -512,6 +542,7 @@ fingerprint (тест на fixture-лидах с неотсортированн�
 - threshold.Pass/RejectReason — таблица граничных значений.
 - matching: пары DistanceMeters/Similarity → method/confidence.
 - solvency-арифметика: 3 лида вручную, 0..115, отсутствие данных → 0+why.
+- solvency-socials: alive/dead/unchecked → 1.0/0.4/0+предупреждение; детерминизм бюджета и порядка (перестановка лидов не меняет результат).
 - LinkKind: списки доменов из config (§9).
 - normalize: Name/Address/Phone на fixture-ах RECON §2.
 
@@ -524,6 +555,7 @@ fingerprint (тест на fixture-лидах с неотсортированн�
 - fingerprint: v1-паритет 11528/11528 на эталонной БД; v2-канонизация —
   перестановка телефонов не меняет fp; ожидаемое расхождение v2↔v1 = 49/11528.
 - PARITY.md: покрытие vs эталон, отклонения формул (R2, R4, R11, R12, R13)
-  поимённо, включая sent_to_tg 623 true → 0.
+  поимённо, включая sent_to_tg 623 true → 0; R12 — отклонение от ПОВЕДЕНИЯ v1
+  (v1 живость не проверял), но строго по score.yaml.
 - Ни одного запроса в Telegram (проверка: отсутствие сетевых обращений к
   api.telegram.org в логе/коде).

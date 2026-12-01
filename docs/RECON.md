@@ -204,7 +204,8 @@ fp = hex( sha256(fp_source) [0:16] )          // 32 hex-символа
 **Доказательство**: Python-реализация воспроизвела fingerprint для
 3000/3000 лидов из leads (включая краевые: смена регистра имени, вставка
 «Казань» в адрес, изменение списка телефонов между прогонами меняет fp —
-согласуется со сменой fp у Aitan Babayeva в run4→run6).
+согласуется со сменой fp у Aitan Babayeva в run4→run6). Полная независимая
+сверка по всей эталонной БД — 11528/11528 (ревью Ф1, волна 2, 2026-12-01).
 **СТАТУС: готово к фиксации в v2 (тест — fixture с этими тремя лидами).**
 
 Стабильность fp между прогонами ФАКТ: группы по 24 прогона.
@@ -225,7 +226,7 @@ fp = hex( sha256(fp_source) [0:16] )          // 32 hex-символа
 | districts | yandex list query = `rubric + " " + district` (с run10); 2ГИС — без районов | ФАКТ (jobs) |
 | niches+rubrics | список list-джобов = rubrics × districts (yandex) / rubrics (2gis) | ФАКТ |
 | sources | флаги включения; `-source` CLI переопределяет | ФАКТ (usage) |
-| filters.min_reviews/min_rating | единый порог: enqueue detail-джобов и создание лидов; границы ≥ | ФАКТ: 100% orgs с details_fetched проходят порог (34473+14617), «passing but not detailed»=0 |
+| filters.min_reviews/min_rating | единый порог: enqueue detail-джобов и создание лидов; границы ≥ | ФАКТ, уточнено по ревью Ф1 (волна 2) 2026-12-01: все orgs, проходящие порог, детализированы — «passing but not detailed»=0 (проходят 49090 = 34473+14617); 3513 детализированных orgs — ниже порога (yandex 1840 + 2gis 1673; SQL: details_fetched=1 AND (reviews<50 OR rating<4.0)) |
 | filters.max_pages | капа страниц list-джобов: в jobs max page=80 | ФАКТ |
 | filters.ignore_booking_sites | LinkKind: домены бука-сервисов не считаются «своим сайтом» | ФАКТ (список §6) |
 | quality.tier_a_score/tier_b_score | tier: A score≥70, B 45≤score<70, C <45 или нет телефона | ФАКТ (данные: A 70..100, B 47.5..69.9, C 39.8..76.8 без телефона) |
