@@ -118,6 +118,9 @@ func TestLoadIncomplete(t *testing.T) {
 features:
   reviews:
     weight: 0.25
+multiplier:
+  no_own_site: 1.15
+scale: 100
 `
 	spec, warnings, err := Load(writeTemp(t, body))
 	if err != nil {
@@ -129,6 +132,26 @@ features:
 	}
 	if spec.Work != 0 || spec.Queue != 0 {
 		t.Errorf("Work/Queue = %v/%v, ожидалось 0/0 (в файле нет)", spec.Work, spec.Queue)
+	}
+}
+
+// TestLoadMissingMultiplierScale проверяет fail-fast (§6, ревью I1): отсутствие
+// multiplier.no_own_site или scale в score.yaml — ошибка Load, подстановок
+// из кода нет.
+func TestLoadMissingMultiplierScale(t *testing.T) {
+	base := `
+features:
+  reviews:
+    weight: 0.25
+thresholds:
+  work: 60
+  queue: 45
+`
+	if _, _, err := Load(writeTemp(t, base+"scale: 100\n")); err == nil {
+		t.Error("Load без multiplier вернул nil-error, ожидалась ошибка")
+	}
+	if _, _, err := Load(writeTemp(t, base+"multiplier:\n  no_own_site: 1.15\n")); err == nil {
+		t.Error("Load без scale вернул nil-error, ожидалась ошибка")
 	}
 }
 

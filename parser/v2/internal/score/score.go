@@ -46,9 +46,9 @@ type rawSpec struct {
 }
 
 // Load читает score.yaml по пути path и возвращает спецификацию и список
-// предупреждений о неполных секциях (§6: thresholds, features, niches,
-// множитель, scale). Отсутствующий multiplier/scale считается нейтральной 1
-// — с предупреждением; отсутствующие пороги остаются нулями.
+// предупреждений о неполных секциях (§6: thresholds, features, niches).
+// Отсутствующий multiplier.no_own_site или scale — ошибка: подставлять
+// значения из кода запрещено (§6), конфиг неполон.
 func Load(path string) (*Spec, []string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -69,14 +69,16 @@ func Load(path string) (*Spec, []string, error) {
 			spec.Features[name] = *f.Weight
 		}
 	}
-	spec.Multiplier = 1
-	if raw.Multiplier.NoOwnSite != nil {
-		spec.Multiplier = *raw.Multiplier.NoOwnSite
+	// §6 (R2): ничего не подставляется из кода — multiplier/scale обязаны
+	// быть в score.yaml, иначе конфиг неполон и запуск невозможен (fail-fast).
+	if raw.Multiplier.NoOwnSite == nil {
+		return nil, nil, fmt.Errorf("score: %s: отсутствует multiplier.no_own_site", path)
 	}
-	spec.Scale = 1
-	if raw.Scale != nil {
-		spec.Scale = *raw.Scale
+	spec.Multiplier = *raw.Multiplier.NoOwnSite
+	if raw.Scale == nil {
+		return nil, nil, fmt.Errorf("score: %s: отсутствует scale", path)
 	}
+	spec.Scale = *raw.Scale
 	if raw.Thresholds.Work != nil {
 		spec.Work = *raw.Thresholds.Work
 	}
@@ -96,17 +98,12 @@ func (s *Spec) Weight(name string) float64 {
 }
 
 // warnings перечисляет неполные секции score.yaml (§6: предупреждение
-// при старте; niches — одно предупреждение, не на каждый лид).
+// при старте; niches — одно предупреждение, не на каждый лид). Отсутствие
+// multiplier/scale здесь не перечислено: это ошибка Load, не предупреждение.
 func (r *rawSpec) warnings() []string {
 	var w []string
 	if r.Thresholds.Work == nil || r.Thresholds.Queue == nil {
 		w = append(w, "thresholds: не заданы work/queue — пороги считают 0")
-	}
-	if r.Multiplier.NoOwnSite == nil {
-		w = append(w, "multiplier: не задан no_own_site — множитель считается 1")
-	}
-	if r.Scale == nil {
-		w = append(w, "scale: не задан — итог не масштабируется")
 	}
 	if len(r.Features) == 0 {
 		w = append(w, "features: секция отсутствует или пуста — все веса 0")
