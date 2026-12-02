@@ -1,6 +1,6 @@
 // Package verify — verify-фаза v2 (V2-SPEC §11a): построители query/key для
-// site_checks. Пакет чистый: сети (DDG Lite, живость socials — Ф4) здесь нет,
-// как и записи кэша (это store).
+// site_checks (verify.go), сетевые примитивы DDG Lite и Runner с кэшем/
+// бюджетом (sitecheck.go, runner.go — Ф4). Записи кэша — store.
 //
 // Правила §11a/R1:
 //
