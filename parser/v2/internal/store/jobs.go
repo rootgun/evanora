@@ -203,30 +203,33 @@ func (s *Store) ClaimNextJob(runID int64) (*Job, bool, error) {
 	return j, true, nil
 }
 
-// FinishJob завершает джоб успешно: state='done', error=NULL (SQL v1).
+// FinishJob завершает джоб успешно: state='done', error=NULL,
+// updated_at=now (SQL v1, RECON §1).
 func (s *Store) FinishJob(jobID int64) error {
-	const q = `UPDATE jobs SET state = 'done', error = NULL WHERE id = ?`
-	if _, err := s.db.Exec(q, jobID); err != nil {
+	const q = `UPDATE jobs SET state = 'done', error = NULL, updated_at = ? WHERE id = ?`
+	if _, err := s.db.Exec(q, formatTime(time.Now()), jobID); err != nil {
 		return fmt.Errorf("finish job %d: %w", jobID, err)
 	}
 	return nil
 }
 
-// FailJob помечает джоб проваленным: state='failed', error=msg (SQL v1).
+// FailJob помечает джоб проваленным: state='failed', error=msg,
+// updated_at=now (SQL v1: отдельного fail-оператора в RECON §1 нет —
+// таймстемп пишется как на claim/done).
 func (s *Store) FailJob(jobID int64, msg string) error {
-	const q = `UPDATE jobs SET state = 'failed', error = ? WHERE id = ?`
-	if _, err := s.db.Exec(q, msg, jobID); err != nil {
+	const q = `UPDATE jobs SET state = 'failed', error = ?, updated_at = ? WHERE id = ?`
+	if _, err := s.db.Exec(q, msg, formatTime(time.Now()), jobID); err != nil {
 		return fmt.Errorf("fail job %d: %w", jobID, err)
 	}
 	return nil
 }
 
 // ResetRunningJobs возвращает зависшие running-джобы прогона в 'pending'
-// для повторного claim (сброс после падения процесса, SQL v1);
-// attempts не сбрасывается.
+// для повторного claim (сброс после падения процесса, SQL v1, RECON §1):
+// updated_at=now, attempts не сбрасывается.
 func (s *Store) ResetRunningJobs(runID int64) error {
-	const q = `UPDATE jobs SET state = 'pending' WHERE run_id = ? AND state = 'running'`
-	if _, err := s.db.Exec(q, runID); err != nil {
+	const q = `UPDATE jobs SET state = 'pending', updated_at = ? WHERE run_id = ? AND state = 'running'`
+	if _, err := s.db.Exec(q, formatTime(time.Now()), runID); err != nil {
 		return fmt.Errorf("reset running jobs run %d: %w", runID, err)
 	}
 	return nil

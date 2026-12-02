@@ -13,6 +13,30 @@ func testJob(kind, source, ref, payload string) Job {
 	return Job{Kind: kind, Source: source, Ref: ref, Payload: payload}
 }
 
+// setUpdatedAt записывает в jobs.updated_at фиксированное старое время —
+// чтобы тест мог детерминированно проверить, что смена состояния
+// (done/failed/reset) переписывает таймстемп.
+func setUpdatedAt(t *testing.T, s *Store, jobID int64, ts string) {
+	t.Helper()
+	if _, err := s.db.Exec(`UPDATE jobs SET updated_at = ? WHERE id = ?`, ts, jobID); err != nil {
+		t.Fatalf("UPDATE updated_at: %v", err)
+	}
+}
+
+// updatedAt читает jobs.updated_at строки как RFC3339-время.
+func updatedAt(t *testing.T, s *Store, jobID int64) time.Time {
+	t.Helper()
+	var raw string
+	if err := s.db.QueryRow(`SELECT updated_at FROM jobs WHERE id = ?`, jobID).Scan(&raw); err != nil {
+		t.Fatalf("SELECT updated_at: %v", err)
+	}
+	ts, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		t.Fatalf("updated_at %q не RFC3339: %v", raw, err)
+	}
+	return ts
+}
+
 // TestCreateRunAndLastRun — кейс 1: CreateRun пишет running-прогон,
 // LastRun возвращает самый новый (по id).
 func TestCreateRunAndLastRun(t *testing.T) {
@@ -141,9 +165,16 @@ func TestClaimAndFinishJob(t *testing.T) {
 		t.Error("job.UpdatedAt нулевое, want ненулевое")
 	}
 
+	// FinishJob переписывает updated_at (SQL v1: updated_at=? на done).
+	const fake = "2000-01-01T00:00:00Z"
+	setUpdatedAt(t, s, job.ID, fake)
 	if err := s.FinishJob(job.ID); err != nil {
 		t.Fatalf("FinishJob: %v", err)
 	}
+	if ts := updatedAt(t, s, job.ID); !ts.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("FinishJob не переписал updated_at: %v", ts)
+	}
+
 	pending, err := s.CountJobs(runID, StatePending)
 	if err != nil {
 		t.Fatalf("CountJobs(pending): %v", err)
@@ -196,6 +227,10 @@ func TestFailJob(t *testing.T) {
 	if err := s.FailJob(job2.ID, "fetch twogis: 503"); err != nil {
 		t.Fatalf("FailJob: %v", err)
 	}
+	// FailJob переписывает updated_at (как claim/done, RECON §1).
+	if ts := updatedAt(t, s, job2.ID); !ts.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("FailJob не переписал updated_at: %v", ts)
+	}
 	failed, err := s.CountJobs(runID, StateFailed)
 	if err != nil {
 		t.Fatalf("CountJobs(failed): %v", err)
@@ -228,6 +263,10 @@ func TestResetRunningJobs(t *testing.T) {
 		t.Fatalf("ClaimNextJob: ok=%v err=%v", ok, err)
 	}
 
+	// ResetRunningJobs переписывает updated_at (SQL v1: updated_at=?) —
+	// таймстемп сброса значим для механизма «сброс зависших».
+	const fake = "2000-01-01T00:00:00Z"
+	setUpdatedAt(t, s, job.ID, fake)
 	if err := s.ResetRunningJobs(runID); err != nil {
 		t.Fatalf("ResetRunningJobs: %v", err)
 	}
@@ -241,6 +280,9 @@ func TestResetRunningJobs(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("attempts = %d, want 1 (сохраняется)", attempts)
+	}
+	if ts := updatedAt(t, s, job.ID); !ts.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("ResetRunningJobs не переписал updated_at: %v", ts)
 	}
 }
 
