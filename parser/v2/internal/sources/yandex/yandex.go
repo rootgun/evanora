@@ -1,6 +1,6 @@
-// Package yandex — источник Яндекс.Карты v2: URL-шаблоны и форматы джобов.
-// Пакет чистый: только сборка строк, сети (fetch, Ф4) и парсинг HTML
-// (ParseList/ParseDetail, Ф3) здесь нет.
+// Package yandex — источник Яндекс.Карты v2: URL-шаблоны, форматы джобов
+// и разбор HTML-страниц (ParseList/ParseDetail, Ф3 — parse.go/detail.go).
+// Пакет чистый: I/O нет, сеть (fetch) — Ф4.
 //
 // Шаблоны — ФАКТ v1 (V2-SPEC §2, RECON §4):
 //
