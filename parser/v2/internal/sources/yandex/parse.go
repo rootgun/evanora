@@ -36,7 +36,9 @@ const (
 )
 
 // blockedMarkers — маркеры анти-бот страницы Яндекса (RECON §4); проверяются
-// строковым вхождением до любого разбора.
+// строковым вхождением до любого разбора. Сравнение регистронезависимое
+// (ruling R-ф1): регистр живой капчи неизвестен, контракт ErrBlocked — не
+// дать Ф4 молча потерять прогон — приоритетнее точного совпадения.
 var blockedMarkers = []string{
 	"unusual traffic",
 	"are you a robot",
@@ -58,10 +60,13 @@ type ListItem struct {
 	CardURL  string
 }
 
-// blocked проверяет наличие любого маркера анти-бота в HTML.
+// blocked проверяет наличие любого маркера анти-бота в HTML. Страница
+// приводится к нижнему регистру один раз до цикла маркеров; сравнение
+// регистронезависимое (ruling R-ф1, см. blockedMarkers).
 func blocked(pageHTML string) bool {
+	lower := strings.ToLower(pageHTML)
 	for _, m := range blockedMarkers {
-		if strings.Contains(pageHTML, m) {
+		if strings.Contains(lower, strings.ToLower(m)) {
 			return true
 		}
 	}

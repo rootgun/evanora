@@ -117,6 +117,28 @@ func TestParseListFormats(t *testing.T) {
 	}
 }
 
+// TestParseListDuplicateRating — повторный узел, матчащий rating-регэксп,
+// не попадает в имя (ruling R-ф2): «4,8» дважды → Rating 4.8 один раз,
+// Name без «4,8»; ссылка не скипается.
+func TestParseListDuplicateRating(t *testing.T) {
+	page := `<html><body>
+<a href="/kazan/firm/70000001012345683"><span>Шоколад</span><span>4,8</span><span>4,8</span></a>
+</body></html>`
+	items, err := ParseList(page, "kazan")
+	if err != nil {
+		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
+	}
+	if items[0].Rating != 4.8 {
+		t.Errorf("Rating = %v, ожидается 4.8 (дубль не переопределяет)", items[0].Rating)
+	}
+	if items[0].Name != "Шоколад" {
+		t.Errorf("Name = %q, ожидается %q (дубль rating-узла не в имя)", items[0].Name, "Шоколад")
+	}
+}
+
 // TestParseDetail — полный разбор карточки (бриф §Task 6): координаты из
 // point-регэкспа v1, Rating/Reviews/Address/URLs — cardjson (привязка к
 // 2ГИС — ПРЕДПОЛОЖЕНИЕ RECON §4); телефоны — только объекты с

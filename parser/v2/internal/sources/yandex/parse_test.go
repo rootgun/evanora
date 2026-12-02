@@ -85,6 +85,38 @@ func TestParseList(t *testing.T) {
 	}
 }
 
+// TestParseBlockedMarkers — табличный тест: каждый анти-бот маркер даёт
+// sources.ErrBlocked до разбора, и в list, и в detail; ЗАГЛАВНАЯ форма тоже
+// («Are you a robot?») — регистр маркера не влияет (ruling R-ф1).
+func TestParseBlockedMarkers(t *testing.T) {
+	markers := []string{
+		"unusual traffic",
+		"are you a robot",
+		"подтвердите, что вы не робот",
+		"Are you a robot?",
+	}
+	for _, m := range markers {
+		page := `<html><body><h1>` + m + `</h1></body></html>`
+		t.Run(m, func(t *testing.T) {
+			items, err := ParseList(page)
+			if !errors.Is(err, sources.ErrBlocked) {
+				t.Errorf("ParseList(%q): err = %v, ожидается sources.ErrBlocked", m, err)
+			}
+			if len(items) != 0 {
+				t.Errorf("ParseList(%q): len(items) = %d, ожидается 0", m, len(items))
+			}
+			d, err := ParseDetail(page)
+			if !errors.Is(err, sources.ErrBlocked) {
+				t.Errorf("ParseDetail(%q): err = %v, ожидается sources.ErrBlocked", m, err)
+			}
+			if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
+				len(d.Phones) != 0 || len(d.URLs) != 0 {
+				t.Errorf("ParseDetail(%q): Detail = %+v, ожидается нулевой", m, d)
+			}
+		})
+	}
+}
+
 // TestParseListBlocked — анти-бот страница → sources.ErrBlocked до разбора
 // (бриф §Task 3): сверка через errors.Is (контракт Ф4).
 func TestParseListBlocked(t *testing.T) {

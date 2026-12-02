@@ -94,8 +94,11 @@ func ParseList(pageHTML, citySlug string) ([]ListItem, error) {
 // linkItem собирает ListItem из текстовых потомков ссылки (каждый
 // TrimSpace): первый, матчащий ratingRe → Rating (запятая → точка);
 // первый, матчащий reviewsRe → Reviews (пробелы/NBSP из цифр убираются);
-// первый, матчащий branchRe → BranchCount. Остальные тексты — имя
-// (normalize.Clean). Имя пустое или >160 рун → ok=false (правило v1).
+// первый, матчащий branchRe → BranchCount. Любой узел, матчащий
+// rating-/reviews-/branch-регэксп, исключается из имени независимо от
+// того, первый он или повторный: повторный узел отбрасывается, а не
+// попадает в nameParts (ruling R-ф2, иначе Name = «Шоколад 4,8»).
+// Имя пустое или >160 рун → ok=false (правило v1).
 func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
 	var (
 		nameParts                        []string
@@ -107,22 +110,28 @@ func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
 			continue
 		}
 		switch {
-		case !ratingSet && ratingRe.MatchString(t):
+		case ratingRe.MatchString(t):
 			// Совпадение с ratingRe гарантирует ParseFloat.
-			if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
-				it.Rating, ratingSet = r, true
-				continue
+			if !ratingSet {
+				if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
+					it.Rating, ratingSet = r, true
+				}
 			}
-		case !reviewsSet && reviewsRe.MatchString(t):
-			if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
-				it.Reviews, reviewsSet = v, true
-				continue
+			continue
+		case reviewsRe.MatchString(t):
+			if !reviewsSet {
+				if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
+					it.Reviews, reviewsSet = v, true
+				}
 			}
-		case !branchSet && branchRe.MatchString(t):
-			if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
-				it.BranchCount, branchSet = &n, true
-				continue
+			continue
+		case branchRe.MatchString(t):
+			if !branchSet {
+				if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
+					it.BranchCount, branchSet = &n, true
+				}
 			}
+			continue
 		}
 		nameParts = append(nameParts, t)
 	}
