@@ -257,7 +257,7 @@ type SocialStats struct { Alive, Dead, Unchecked, Cached int }
 ```
 Одна функция (без agg-only дубля — YAGNI): Ф6 нужны и по-лидовые Live/Checked, и агрегаты.
 
-- [ ] **Step 1:** Тесты (временная БД, httptest-socials-сервер, один Runner с site-фазой ранее или без неё): 2 лида × 2 ссылки, сервер: первые две ссылки alive, третья dead → по-лидовые результаты [2,0]/[1,1], агрегаты Alive=3, Dead=1; бюджет: RunSiteChecks уже израсходовал MaxPerRun → все 4 ссылки Unchecked, сетевых 0, кэш не писан; исчерпание на месте: MaxPerRun=3, site-фаза не запускалась → 3 ссылки проверены, 4-я Unchecked без записи кэша; кэш-хит: PutSocialCheck(alive, свежее) → Cached, сети нет; порядок: сервер возвращает статусы по порядку приходящих URL; Enabled=false → Unchecked=4, сетевых 0; паузы DelayMS только на сетевых проверках (не на кэш-хитах).
+- [ ] **Step 1:** Тесты (временная БД, httptest-socials-сервер, один Runner с site-фазой ранее или без неё): 2 лида × 2 ссылки, сервер: первые две ссылки alive, третья dead → по-лидовые результаты Live/Checked [2,2]/[1,2] (checked = alive+dead, R12), агрегаты Alive=3, Dead=1; бюджет: RunSiteChecks уже израсходовал MaxPerRun → все 4 ссылки Unchecked, сетевых 0, кэш не писан; исчерпание на месте: MaxPerRun=3, site-фаза не запускалась → 3 ссылки проверены, 4-я Unchecked без записи кэша; кэш-хит: PutSocialCheck(alive, свежее) → Cached, сети нет; порядок: сервер возвращает статусы по порядку приходящих URL; Enabled=false → Unchecked=4, сетевых 0; паузы DelayMS только на сетевых проверках (не на кэш-хитах).
 - [ ] **Step 2:** Падает → **Step 3:** реализовать → **Step 4:** зелёный, vet.
 - [ ] **Step 5:** Commit `feat(v2): verify — Runner socials: общий бюджет/порядок/live+checked (R12)`.
 
