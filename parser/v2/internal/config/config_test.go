@@ -264,6 +264,8 @@ func TestLoadValidationErrors(t *testing.T) {
 		{"пустой storage.export_dir", "  export_dir: out", `  export_dir: ""`, "config: storage.export_dir:"},
 		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
 		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
+		{"min_rating: .nan", "min_rating: 3.5", "min_rating: .nan", "config: filters.min_rating:"},
+		{"city: пробелы", "city: Тест", `city: "   "`, "config: city:"},
 		{"max_pages: 0", "max_pages: 5", "max_pages: 0", "config: filters.max_pages:"},
 		{"timeout_ms: 0", "timeout_ms: 5000", "timeout_ms: 0", "config: rate.timeout_ms:"},
 		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
@@ -274,6 +276,7 @@ func TestLoadValidationErrors(t *testing.T) {
 		{"coord_meters: 0", "coord_meters: 40", "coord_meters: 0", "config: matching.coord_meters:"},
 		{"name_threshold: 0", "name_threshold: 0.8", "name_threshold: 0", "config: matching.name_threshold:"},
 		{"name_threshold: 1.5", "name_threshold: 0.8", "name_threshold: 1.5", "config: matching.name_threshold:"},
+		{"name_threshold: .nan", "name_threshold: 0.8", "name_threshold: .nan", "config: matching.name_threshold:"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

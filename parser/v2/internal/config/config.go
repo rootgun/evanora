@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -189,9 +190,12 @@ func Load(path string) (*Config, []string, error) {
 
 // validate проверяет заполненность и допустимость значений конфига (M12):
 // первая же ошибка прерывает загрузку (fail-fast) и имеет формат
-// «config: <поле>: <причина>». Пустая точка (0,0)-стиля здесь не валидация:
-// отсутствие значения — это пустая строка/список, значения по умолчанию
-// (например rate.robots: true) задаются до разбора.
+// «config: <поле>: <причина>». Отсутствие значения здесь — это нулевые
+// значения Go (пустая и пробельная строка, пустой список), а не нулевые
+// координаты (0,0) из M6; значения по умолчанию (например rate.robots:
+// true) задаются до разбора. Диапазоны проверяются через отрицание
+// сравнения: форма !(x >= lo && x <= hi) отсекает и NaN, которую
+// x < lo || x > hi пропускала бы.
 func (c *Config) validate() error {
 	fail := func(field, reason string) error {
 		return fmt.Errorf("config: %s: %s", field, reason)
@@ -207,7 +211,7 @@ func (c *Config) validate() error {
 		{"storage.db", c.Storage.DB},
 		{"storage.export_dir", c.Storage.ExportDir},
 	} {
-		if f.value == "" {
+		if strings.TrimSpace(f.value) == "" {
 			return fail(f.field, "значение не заполнено")
 		}
 	}
@@ -217,7 +221,7 @@ func (c *Config) validate() error {
 	if c.Filters.MinReviews < 0 {
 		return fail("filters.min_reviews", "значение не может быть отрицательным")
 	}
-	if c.Filters.MinRating < 0 || c.Filters.MinRating > 5 {
+	if !(c.Filters.MinRating >= 0 && c.Filters.MinRating <= 5) {
 		return fail("filters.min_rating", "значение должно быть в диапазоне [0, 5]")
 	}
 	if c.Filters.MaxPages < 1 {
@@ -243,7 +247,7 @@ func (c *Config) validate() error {
 	if c.Matching.CoordMeters <= 0 {
 		return fail("matching.coord_meters", "значение должно быть больше 0")
 	}
-	if c.Matching.NameThreshold <= 0 || c.Matching.NameThreshold > 1 {
+	if !(c.Matching.NameThreshold > 0 && c.Matching.NameThreshold <= 1) {
 		return fail("matching.name_threshold", "значение должно быть в диапазоне (0, 1]")
 	}
 	return nil
