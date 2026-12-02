@@ -260,8 +260,11 @@ func TestLoadValidationErrors(t *testing.T) {
 		{"пустой yandex_region", `yandex_region: "43"`, `yandex_region: ""`, "config: yandex_region:"},
 		{"пустой user_agent", "user_agent: TestAgent/1.0", `user_agent: ""`, "config: user_agent:"},
 		{"пустой score_path", "score_path: ../score.yaml", `score_path: ""`, "config: score_path:"},
+		{"пробельный score_path", "score_path: ../score.yaml", `score_path: "   "`, "config: score_path:"},
 		{"пустой storage.db", "  db: data/test.db", `  db: ""`, "config: storage.db:"},
+		{"пробельный storage.db", "  db: data/test.db", `  db: "   "`, "config: storage.db:"},
 		{"пустой storage.export_dir", "  export_dir: out", `  export_dir: ""`, "config: storage.export_dir:"},
+		{"пробельный storage.export_dir", "  export_dir: out", `  export_dir: "   "`, "config: storage.export_dir:"},
 		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
 		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
 		{"min_rating: .nan", "min_rating: 3.5", "min_rating: .nan", "config: filters.min_rating:"},
@@ -326,8 +329,33 @@ func TestLoadValidationWarnings(t *testing.T) {
 	}
 }
 
-// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному
-// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
+// TestLoadTrimPathFields — остаток ревью Ф3: raw-значения путевых полей
+// обрезаются strings.TrimSpace ДО resolvePath — обрамлённые пробелы не
+// превращают относительный путь в «абсолютный с мусором», а пробельно-пустое
+// значение попадает под существующую ошибку «значение не заполнено».
+func TestLoadTrimPathFields(t *testing.T) {
+	body := strings.Replace(validConfigBody, "score_path: ../score.yaml", `score_path: "  ../score.yaml  "`, 1)
+	body = strings.Replace(body, "  db: data/test.db", `  db: "  data/test.db  "`, 1)
+	body = strings.Replace(body, "  export_dir: out", `  export_dir: "  out  "`, 1)
+	path := writeConfig(t, body)
+
+	cfg, _, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	dir := filepath.Dir(path)
+	if want := filepath.Join(dir, "../score.yaml"); cfg.ScorePath != want {
+		t.Errorf("ScorePath = %q, ожидалось %q (без пробелов)", cfg.ScorePath, want)
+	}
+	if want := filepath.Join(dir, "data/test.db"); cfg.Storage.DB != want {
+		t.Errorf("Storage.DB = %q, ожидалось %q (без пробелов)", cfg.Storage.DB, want)
+	}
+	if want := filepath.Join(dir, "out"); cfg.Storage.ExportDir != want {
+		t.Errorf("Storage.ExportDir = %q, ожидалось %q (без пробелов)", cfg.Storage.ExportDir, want)
+	}
+}
+
+// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
 // процесса; пустое и абсолютное значения возвращаются как есть.
 func TestResolvePathCWDIndependent(t *testing.T) {
 	got := resolvePath(filepath.Join("relative", "config", "dir"), filepath.Join("data", "db.sqlite"))

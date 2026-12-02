@@ -151,9 +151,13 @@ func Load(path string) (*Config, []string, error) {
 		CitySlug:     raw.CitySlug,
 		YandexRegion: raw.YandexRegion,
 		UserAgent:    raw.UserAgent,
-		ScorePath:    resolvePath(base, raw.ScorePath),
-		Districts:    raw.Districts,
-		Niches:       make(map[string][]string, len(raw.Niches)),
+		// Путевые поля триммим ДО resolvePath: пробельное raw-значение без
+		// трима стало бы «абсолютным путём с мусором» и проскочило мимо
+		// ошибки «значение не заполнено» (остаток ревью Ф3); в resolvePath
+		// попадает уже обрезанное значение.
+		ScorePath: resolvePath(base, strings.TrimSpace(raw.ScorePath)),
+		Districts: raw.Districts,
+		Niches:    make(map[string][]string, len(raw.Niches)),
 	}
 	for _, n := range raw.Niches {
 		cfg.Niches[n.Name] = n.Rubrics
@@ -179,8 +183,8 @@ func Load(path string) (*Config, []string, error) {
 	cfg.Verify.CacheDays = raw.Verify.CacheDays
 	cfg.Matching.CoordMeters = raw.Matching.CoordMeters
 	cfg.Matching.NameThreshold = raw.Matching.NameThreshold
-	cfg.Storage.DB = resolvePath(base, raw.Storage.DB)
-	cfg.Storage.ExportDir = resolvePath(base, raw.Storage.ExportDir)
+	cfg.Storage.DB = resolvePath(base, strings.TrimSpace(raw.Storage.DB))
+	cfg.Storage.ExportDir = resolvePath(base, strings.TrimSpace(raw.Storage.ExportDir))
 
 	if err := cfg.validate(); err != nil {
 		return nil, nil, err
