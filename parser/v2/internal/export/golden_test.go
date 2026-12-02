@@ -220,16 +220,16 @@ func importGoldenLeads(t *testing.T) []store.Lead {
 		}
 	}
 
-	// Сдвиг id до эталонных (докомментарий функции). Отдельное соединение:
-	// sql у Store не экспортирован; драйвер «sqlite» зарегистрирован
-	// blank-импортом в store.
+	// Сдвиг temp-id (1..568) до goldenFirstID..goldenFirstID+567 (см.
+	// докомментарий функции). Отдельное соединение: sql у Store не
+	// экспортирован; драйвер «sqlite» зарегистрирован blank-импортом в store.
 	ddb, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
 	defer ddb.Close()
 	if _, err := ddb.Exec(`UPDATE leads SET id = id + ?`, goldenShift); err != nil {
-		t.Fatalf("сдвиг id до эталонных: %v", err)
+		t.Fatalf("сдвиг id: %v", err)
 	}
 
 	leads, err := st.LeadsByRun(goldenRunID)
@@ -239,10 +239,14 @@ func importGoldenLeads(t *testing.T) []store.Lead {
 	if len(leads) != 568 {
 		t.Fatalf("LeadsByRun: %d лидов, хочу 568", len(leads))
 	}
+	// Sanity свежей вставки: на чистой temp-БД после UpsertLead×568 id
+	// обязаны быть 1..568 (после сдвига — goldenFirstID..goldenFirstID+567).
+	// НЕ проверка эталона: эталонные id могут быть с дырами, соответствие
+	// эталонным id проверяет byte-eq leads.jsonl ниже по тесту.
 	for i, l := range leads {
 		if want := goldenFirstID + int64(i); l.ID != want {
-			t.Fatalf("эталонные id не непрерывны с %d: строка %d id=%d",
-				goldenFirstID, i+1, l.ID)
+			t.Fatalf("свежая вставка дала неожиданный id: строка %d id=%d, ожидался %d",
+				i+1, l.ID, want)
 		}
 	}
 	return leads
