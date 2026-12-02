@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"sync"
 	"time"
 
 	"evanora/parser/v2/internal/sources"
@@ -19,8 +20,8 @@ import (
 // Options — параметры клиента (конфиг v2): UserAgent — rate.user_agent,
 // TimeoutMS — rate.timeout_ms, DelayMS — пауза перед каждым сетевым
 // запросом, JitterMS — случайная добавка 0..JitterMS к паузе, Retries —
-// доп. попытки после первой (Fetch). Robots — место под Task 3
-// (robots.txt): поведение при true появится вместе с кэшем правил.
+// доп. попытки после первой (Fetch). Robots — уважать robots.txt (R3):
+// при true Get проверяет правила хоста (кэш на клиенте), Disallow → ErrRobots.
 type Options struct {
 	UserAgent string
 	TimeoutMS int
@@ -31,11 +32,16 @@ type Options struct {
 }
 
 // Client — HTTP-клиент v2. sleep — инъекция пауз для тестов
-// (NewWithNowSleep): в проде это time.Sleep.
+// (NewWithNowSleep): в проде это time.Sleep. robots — кэш правил
+// robots.txt по ключу «scheme://host» (R3), robotsMu — его защита:
+// клиент может использоваться из нескольких горутин.
 type Client struct {
 	opts       Options
 	httpClient *http.Client
 	sleep      func(time.Duration)
+
+	robotsMu sync.Mutex
+	robots   map[string]*robotRules
 }
 
 // statusError — не-2xx ответ. Сообщение — формат v1 «http %d for %s»;
@@ -59,6 +65,7 @@ func NewWithNowSleep(opts Options, sleep func(time.Duration)) *Client {
 		opts:       opts,
 		httpClient: &http.Client{Timeout: time.Duration(opts.TimeoutMS) * time.Millisecond},
 		sleep:      sleep,
+		robots:     make(map[string]*robotRules),
 	}
 }
 
@@ -97,11 +104,25 @@ func (c *Client) pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Get выполняет ОДИН запрос: пауза DelayMS+rand(0..JitterMS) → GET с UA и
-// Timeout. 2xx → (тело, nil); не-2xx → ошибка формата v1
+// Get выполняет ОДИН запрос: при Robots=true — сначала проверка robots.txt
+// хоста (правила загружаются одним запросом и кэшируются; Disallow →
+// ErrRobots, сбой загрузки → allow-all); затем пауза DelayMS+rand(0..JitterMS)
+// → GET с UA и Timeout. 2xx → (тело, nil); не-2xx → ошибка формата v1
 // «http %d for %s»; сетевая ошибка/таймаут → «get %s: %w».
 // Отмена ctx прерывает паузу и запрос.
 func (c *Client) Get(ctx context.Context, rawURL string) (string, error) {
+	if c.opts.Robots && !c.robotsAllowed(ctx, rawURL) {
+		return "", ErrRobots
+	}
+	return c.request(ctx, rawURL)
+}
+
+// request — пауза DelayMS+rand(0..JitterMS) → GET с UA и Timeout, БЕЗ
+// проверки robots (используется и для загрузки robots.txt, чтобы не
+// зациклиться). 2xx → (тело, nil); не-2xx → ошибка формата v1
+// «http %d for %s»; сетевая ошибка/таймаут → «get %s: %w».
+// Отмена ctx прерывает паузу и запрос.
+func (c *Client) request(ctx context.Context, rawURL string) (string, error) {
 	// Пауза перед каждым сетевым запросом, включая первый (выбор v2:
 	// при последовательных джобах Ф6 это и есть «между запросами»).
 	if err := c.pause(ctx, c.rateDelay()); err != nil {
@@ -158,6 +179,11 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, handle func(body stri
 			// ретраебельный (RECON §1).
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("fetch %s: %w", rawURL, err)
+			}
+			// Запрет robots.txt не изменится между попытками — не
+			// ретраебельно, ошибка доходит до вызывающего как ErrRobots.
+			if errors.Is(err, ErrRobots) {
+				return err
 			}
 			var se *statusError
 			if errors.As(err, &se) {
