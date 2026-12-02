@@ -2,6 +2,6 @@
   // Логика цепочки — не здесь: она в .opencode/agent/*.md.
   // Здесь только дефолты сессии: модель и primary-агент; агенты со своей моделью задают её в frontmatter.
   "$schema": "https://opencode.ai/config.json",
-  "model": "opencode-go/glm-5.3",
+  "model": "opencode-go/deepseek-v4.1-flash#max",
   "default_agent": "витрина"
 }
