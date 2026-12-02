@@ -116,3 +116,65 @@ func TestParseListFormats(t *testing.T) {
 		t.Errorf("Name = %q, ожидается %q", items[0].Name, "Ателье")
 	}
 }
+
+// TestParseDetail — полный разбор карточки (бриф §Task 6): координаты из
+// point-регэкспа v1, Rating/Reviews/Address/URLs — cardjson (привязка к
+// 2ГИС — ПРЕДПОЛОЖЕНИЕ RECON §4); телефоны — только объекты с
+// type:"phone" (fax-объект игнорируется, contact_groups не используется);
+// LastReviewAt/BranchCount в Ф3 всегда nil.
+func TestParseDetail(t *testing.T) {
+	d, err := ParseDetail(readFixture(t, "detail.html"))
+	if err != nil {
+		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
+	}
+	if d.Lat != 55.7965 || d.Lon != 49.1082 {
+		t.Errorf("Lat/Lon = %v/%v, ожидается 55.7965/49.1082", d.Lat, d.Lon)
+	}
+	if d.Rating != 4.8 {
+		t.Errorf("Rating = %v, ожидается 4.8", d.Rating)
+	}
+	if d.Reviews != 59 {
+		t.Errorf("Reviews = %d, ожидается 59", d.Reviews)
+	}
+	if d.Address != "ул. Баумана, 44" {
+		t.Errorf("Address = %q, ожидается %q", d.Address, "ул. Баумана, 44")
+	}
+	wantPhones := []string{"+7 (843) 291-10-16"}
+	if len(d.Phones) != len(wantPhones) {
+		t.Fatalf("Phones = %q, ожидается %q (fax-объект игнорируется)", d.Phones, wantPhones)
+	}
+	for i, p := range wantPhones {
+		if d.Phones[i] != p {
+			t.Errorf("Phones[%d] = %q, ожидается %q", i, d.Phones[i], p)
+		}
+	}
+	wantURLs := []string{"https://vk.com/aasalon3d", "https://aasalon3d.ru"}
+	if len(d.URLs) != len(wantURLs) {
+		t.Fatalf("URLs = %q, ожидается %q", d.URLs, wantURLs)
+	}
+	for i, u := range wantURLs {
+		if d.URLs[i] != u {
+			t.Errorf("URLs[%d] = %q, ожидается %q", i, d.URLs[i], u)
+		}
+	}
+	if d.LastReviewAt != nil {
+		t.Errorf("LastReviewAt = %v, ожидается nil (Ф3: поле всегда nil)", *d.LastReviewAt)
+	}
+	if d.BranchCount != nil {
+		t.Errorf("BranchCount = %v, ожидается nil (branch — только список)", *d.BranchCount)
+	}
+}
+
+// TestParseDetailNoJSON — страница без встроенного JSON → нулевой Detail,
+// nil error (бриф §Task 6).
+func TestParseDetailNoJSON(t *testing.T) {
+	d, err := ParseDetail("<html><body><h1>Карточка организации</h1></body></html>")
+	if err != nil {
+		t.Fatalf("ParseDetail: err = %v, ожидается nil", err)
+	}
+	if d.Lat != 0 || d.Lon != 0 || d.Rating != 0 || d.Reviews != 0 || d.Address != "" ||
+		len(d.Phones) != 0 || len(d.URLs) != 0 ||
+		d.LastReviewAt != nil || d.BranchCount != nil {
+		t.Errorf("ParseDetail: Detail = %+v, ожидается нулевой", d)
+	}
+}

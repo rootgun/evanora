@@ -1,6 +1,6 @@
-// Package twogis — источник 2ГИС v2: URL-шаблоны списка и карточки.
-// Пакет чистый: только сборка строк, сети (fetch, Ф4) и парсинг HTML
-// (ParseList/ParseDetail, Ф3) здесь нет.
+// Package twogis — источник 2ГИС v2: URL-шаблоны списка и карточки, разбор
+// HTML (ParseList/ParseDetail — parse.go/detail.go, Ф3). Пакет чистый:
+// I/O нет, сети (fetch, Ф4) здесь нет.
 //
 // Шаблоны — ФАКТ v1 (V2-SPEC §2, RECON §4):
 //
