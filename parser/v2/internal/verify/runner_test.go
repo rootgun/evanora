@@ -6,6 +6,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -316,8 +317,8 @@ func TestRunSiteChecksOrderAndPauses(t *testing.T) {
 
 	var stub *ddgStub
 	stub = &ddgStub{respond: func(q string) (int, string) {
-		// Фиксированные ответы по порядку: первому запросу — found,
-		// второму — not_found (пустая выдача).
+		// Фиксированные ответы по порядку: первому запросу — not_found
+		// (пустая выдача), второму — found.
 		if len(stub.queries) == 1 {
 			return http.StatusOK, liteNoResultsPage
 		}
@@ -349,6 +350,104 @@ func TestRunSiteChecksOrderAndPauses(t *testing.T) {
 	}
 	if len(pauses) != 2 || pauses[0] != 300*time.Millisecond || pauses[1] != 300*time.Millisecond {
 		t.Errorf("паузы = %v, ожидалось [300ms 300ms]", pauses)
+	}
+	// Статусы привязаны к лидам: query лида 1 → not_found, лида 2 → found.
+	for i, want := range []string{StatusNotFound, StatusFound} {
+		q := Query(leads[i].Name, leads[i].Phones)
+		c, found, err := s.SiteCheck(Key(q))
+		if err != nil || !found {
+			t.Fatalf("кэш лида %d: found=%v err=%v, хочу запись", leads[i].ID, found, err)
+		}
+		if c.Status != want {
+			t.Errorf("кэш лида %d (query %q) = %q, ожидалось %q", leads[i].ID, q, c.Status, want)
+		}
+	}
+}
+
+// TestRunSiteChecksCtxCancelDuringLastCheck — pin-тест I1: отмена ctx ВО
+// ВРЕМЯ последней сетевой проверки → RunSiteChecks возвращает ошибку
+// context.Canceled, вердикт отменённой проверки НЕ пишется в кэш (ложный
+// inconclusive не должен подавлять перепроверку на cache_days). Проверка
+// лида 1 завершилась до отмены — её запись в кэше есть.
+func TestRunSiteChecksCtxCancelDuringLastCheck(t *testing.T) {
+	s := openTestStore(t)
+	leads := siteLeads()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var stub *ddgStub
+	stub = &ddgStub{respond: func(string) (int, string) {
+		// Отмена ctx при второй (последней) сетевой проверке.
+		if len(stub.queries) == 2 {
+			cancel()
+		}
+		return http.StatusOK, liteResultsPage
+	}}
+	srv := httptest.NewServer(stub.handler())
+	defer srv.Close()
+
+	r := newTestRunner(t, s, srv.URL, 5000, 0, 10, 30, true)
+	r.Sleep = func(time.Duration) {}
+
+	st, err := r.RunSiteChecks(ctx, leads)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunSiteChecks err = %v, ожидалась context.Canceled (stats %+v)", err, st)
+	}
+	// Отменённая проверка (лид 2) НЕ кэшируется.
+	q2 := Query(leads[1].Name, leads[1].Phones)
+	if _, found, err := s.SiteCheck(Key(q2)); err != nil || found {
+		t.Errorf("кэш отменённой проверки (лид 2): found=%v err=%v, хочу отсутствующий", found, err)
+	}
+	// Завершённая до отмены проверка (лид 1) записана штатно.
+	q1 := Query(leads[0].Name, leads[0].Phones)
+	c1, found, err := s.SiteCheck(Key(q1))
+	if err != nil || !found {
+		t.Fatalf("кэш лида 1: found=%v err=%v, хочу запись", found, err)
+	}
+	if c1.Status != StatusFound {
+		t.Errorf("кэш лида 1 = %q, ожидалось %q", c1.Status, StatusFound)
+	}
+}
+
+// TestRunSocialsCtxCancelDuringLastCheck — pin-тест I1: отмена ctx ВО
+// ВРЕМЯ последней сетевой проверки socials → RunSocials возвращает ошибку
+// context.Canceled, вердикт отменённой ссылки НЕ пишется в кэш (ложный
+// unchecked не должен подавлять перепроверку на cache_days). Проверки
+// первых трёх ссылок завершились до отмены — их записи в кэше есть.
+func TestRunSocialsCtxCancelDuringLastCheck(t *testing.T) {
+	s := openTestStore(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stub := &socialServer{status: func(n int) int {
+		// Отмена ctx при четвёртой (последней) сетевой проверке.
+		if n == 4 {
+			cancel()
+		}
+		return http.StatusOK
+	}}
+	srv := httptest.NewServer(stub.handler())
+	defer srv.Close()
+
+	leads := socialsTwoLeads(srv.URL)
+	r := newSocialsRunner(t, s, 5000, 0, 10, 30, true)
+	r.Sleep = func(time.Duration) {}
+
+	_, st, err := r.RunSocials(ctx, leads)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunSocials err = %v, ожидалась context.Canceled (stats %+v)", err, st)
+	}
+	// Отменённая проверка (/site) НЕ кэшируется.
+	if _, found, err := s.SocialCheck(Key(srv.URL + "/site")); err != nil || found {
+		t.Errorf("кэш отменённой проверки /site: found=%v err=%v, хочу отсутствующий", found, err)
+	}
+	// Проверки, завершённые до отмены, записаны штатно.
+	for _, p := range []string{"/vk", "/inst", "/tg"} {
+		c, found, err := s.SocialCheck(Key(srv.URL + p))
+		if err != nil || !found {
+			t.Fatalf("кэш %q: found=%v err=%v, хочу запись", p, found, err)
+		}
+		if c.Status != StatusAlive {
+			t.Errorf("кэш %q = %q, ожидалось %q", p, c.Status, StatusAlive)
+		}
 	}
 }
 

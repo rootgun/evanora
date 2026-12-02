@@ -241,12 +241,18 @@ func (c *Config) validate() error {
 		{"rate.delay_ms", c.Rate.DelayMS},
 		{"rate.jitter_ms", c.Rate.JitterMS},
 		{"rate.retries", c.Rate.Retries},
+		{"verify.delay_ms", c.Verify.DelayMS},
 		{"verify.max_per_run", c.Verify.MaxPerRun},
 		{"verify.cache_days", c.Verify.CacheDays},
 	} {
 		if r.value < 0 {
 			return fail(r.field, "значение не может быть отрицательным")
 		}
+	}
+	// verify.timeout_ms > 0: TimeoutMS <= 0 у http.Client означает «без
+	// таймаута», а не нулевой — проверка зависала бы вечно (§11a: 12s).
+	if c.Verify.TimeoutMS <= 0 {
+		return fail("verify.timeout_ms", "значение должно быть больше 0")
 	}
 	if c.Matching.CoordMeters <= 0 {
 		return fail("matching.coord_meters", "значение должно быть больше 0")

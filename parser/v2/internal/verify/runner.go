@@ -110,7 +110,9 @@ type SiteStats struct {
 // сети нет). Иначе budget++, сетевая проверка (пауза DelayMS внутри
 // fetchDDG — одна на СЕТЕВУЮ проверку) и PutSiteCheck — включая
 // inconclusive. Enabled=false → ВСЕ лиды Skipped (сети нет, кэш не читается
-// и не пишется). Ошибка БД прерывает обход.
+// и не пишется). Ошибка БД прерывает обход. Отмена ctx во время сетевой
+// проверки тоже прерывает обход: вердикт (включая inconclusive) НЕ пишется
+// в кэш — кэшируется только вердикт завершённой проверки, а не отмена.
 func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats, error) {
 	var st SiteStats
 	if !r.Enabled {
@@ -151,6 +153,12 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
 		r.budget++
 
 		pageHTML, ok := fetchDDG(ctx, r.HTTP, r.Sleep, r.DelayMS, query)
+		// Отмена ctx во время сети: вердикт (включая inconclusive) НЕ
+		// пишется в кэш — ложный «сбой» не должен подавлять перепроверку
+		// на 30 дней. Обход прерывается ошибкой контекста.
+		if err := ctx.Err(); err != nil {
+			return st, err
+		}
 		status, foundURL := StatusInconclusive, ""
 		if ok {
 			status, foundURL = classifySite(pageHTML, r.Booking, r.Socials, r.IgnoreSite)
@@ -203,7 +211,9 @@ type SocialStats struct {
 // (сети нет); иначе budget++, пауза DelayMS, сетевая проверка (checkLink)
 // и PutSocialCheck — включая unchecked. Enabled=false → все ссылки
 // Unchecked (сети нет, кэш не читается и не пишется). Ошибка БД прерывает
-// обход.
+// обход. Отмена ctx во время сетевой проверки тоже прерывает обход: вердикт
+// (включая unchecked) НЕ пишется в кэш — кэшируется только вердикт
+// завершённой проверки, а не отмена.
 func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadResult, SocialStats, error) {
 	var st SocialStats
 	results := make([]SocialLeadResult, len(leads))
@@ -261,6 +271,12 @@ func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadR
 			r.Sleep(time.Duration(r.DelayMS) * time.Millisecond)
 
 			status := checkLink(ctx, r.HTTP, raw)
+			// Отмена ctx во время сети: вердикт (включая unchecked) НЕ
+			// пишется в кэш — ложный «сбой» не должен подавлять
+			// перепроверку на 30 дней. Обход прерывается ошибкой контекста.
+			if err := ctx.Err(); err != nil {
+				return results, st, err
+			}
 			// Запись кэша: unchecked кэшируется с тем же TTL (R12 —
 			// «непроверенные» тоже результат для бюджета).
 			if err := r.Store.PutSocialCheck(store.SocialCheck{

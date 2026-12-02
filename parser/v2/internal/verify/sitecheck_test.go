@@ -45,7 +45,6 @@ func TestClassifySiteFound(t *testing.T) {
 <div class="result"><a rel="nofollow" href="https://2gis.ru/foo" class="result__a">2ГИС</a></div>
 <div class="result"><a rel="nofollow" href="https://shokolad-kzn.ru/contact" class="result__a">Шоколад</a></div>
 </body></html>`
-	_ = aggregatorFirst
 	status, foundURL = classifySite(aggregatorFirst, nil, nil, ignore)
 	if status != StatusFound || foundURL != "https://shokolad-kzn.ru/contact" {
 		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)",

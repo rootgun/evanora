@@ -274,6 +274,8 @@ func TestLoadValidationErrors(t *testing.T) {
 		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
 		{"jitter_ms < 0", "jitter_ms: 50", "jitter_ms: -1", "config: rate.jitter_ms:"},
 		{"retries < 0", "retries: 2", "retries: -1", "config: rate.retries:"},
+		{"verify delay_ms < 0", "delay_ms: 1000", "delay_ms: -1", "config: verify.delay_ms:"},
+		{"verify timeout_ms: 0", "timeout_ms: 12000", "timeout_ms: 0", "config: verify.timeout_ms:"},
 		{"max_per_run < 0", "max_per_run: 10", "max_per_run: -1", "config: verify.max_per_run:"},
 		{"cache_days < 0", "cache_days: 7", "cache_days: -1", "config: verify.cache_days:"},
 		{"coord_meters: 0", "coord_meters: 40", "coord_meters: 0", "config: matching.coord_meters:"},
@@ -355,7 +357,8 @@ func TestLoadTrimPathFields(t *testing.T) {
 	}
 }
 
-// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
+// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному
+// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
 // процесса; пустое и абсолютное значения возвращаются как есть.
 func TestResolvePathCWDIndependent(t *testing.T) {
 	got := resolvePath(filepath.Join("relative", "config", "dir"), filepath.Join("data", "db.sqlite"))
