@@ -43,8 +43,38 @@ type Runner struct {
 	budget int // израсходовано новых проверок в этом прогоне
 }
 
+// uaTransport — RoundTripper-обёртка дефолтного клиента: выставляет
+// заголовок User-Agent перед запросом (§11a анти-бот: DDG не должен видеть
+// «Go-http-client/1.1»). base — нижележащий транспорт (nil →
+// http.DefaultTransport).
+type uaTransport struct {
+	ua   string
+	base http.RoundTripper
+}
+
+func (t uaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.Header.Set("User-Agent", t.ua)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r)
+}
+
+// newHTTPClient — клиент verify по умолчанию: таймаут TimeoutMS и
+// User-Agent через транспорт-обёртку uaTransport. UA/timeout живут в
+// клиенте (Task 5: fetchDDG остаётся без знания о заголовках).
+func newHTTPClient(userAgent string, timeoutMS int) *http.Client {
+	return &http.Client{
+		Timeout:   time.Duration(timeoutMS) * time.Millisecond,
+		Transport: uaTransport{ua: userAgent, base: http.DefaultTransport},
+	}
+}
+
 // NewRunner — Runner с боевыми инъекциями: Now = time.Now, Sleep =
-// time.Sleep, HTTP = клиент с UserAgent и таймаутом TimeoutMS.
+// time.Sleep, HTTP = клиент с UserAgent и таймаутом TimeoutMS
+// (newHTTPClient); тесты подменяют поля напрямую.
 func NewRunner(store *store.Store, userAgent string, timeoutMS, delayMS, maxPerRun, cacheDays int, enabled bool, booking, socials, ignoreSite []string) *Runner {
 	return &Runner{
 		Store:      store,
@@ -59,7 +89,7 @@ func NewRunner(store *store.Store, userAgent string, timeoutMS, delayMS, maxPerR
 		IgnoreSite: ignoreSite,
 		Now:        time.Now,
 		Sleep:      time.Sleep,
-		HTTP:       &http.Client{Timeout: time.Duration(timeoutMS) * time.Millisecond},
+		HTTP:       newHTTPClient(userAgent, timeoutMS),
 	}
 }
 
@@ -95,7 +125,7 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
 		r.Sleep = time.Sleep
 	}
 	if r.HTTP == nil {
-		r.HTTP = &http.Client{Timeout: time.Duration(r.TimeoutMS) * time.Millisecond}
+		r.HTTP = newHTTPClient(r.UserAgent, r.TimeoutMS)
 	}
 
 	for _, lead := range leads {

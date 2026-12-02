@@ -79,6 +79,42 @@ func siteLeads() []LeadRef {
 	}
 }
 
+// TestNewRunnerDefaultClientUserAgent — дефолтный клиент NewRunner (НЕ
+// подменённый r.HTTP) отправляет заданный User-Agent (§11a анти-бот: не
+// «Go-http-client/1.1»). Редирект на тест-сервер — слоем ПОД транспортом
+// дефолтного клиента, чтобы заголовок реально выставлялся его обёрткой.
+func TestNewRunnerDefaultClientUserAgent(t *testing.T) {
+	s := openTestStore(t)
+	leads := []LeadRef{{ID: 1, Name: "Шоколад", Phones: []string{"78432911016"}}}
+
+	var gotUA []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotUA = append(gotUA, req.Header.Get("User-Agent"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(liteResultsPage))
+	}))
+	defer srv.Close()
+
+	// Runner через NewRunner: HTTP остаётся ДЕФОЛТНЫМ от конструктора,
+	// подменяются только Now/Sleep и транспорт-редирект под ним.
+	r := NewRunner(s, "TestUA/1.0", 5000, 100, 10, 30, true,
+		[]string{"yclients.com"}, []string{"vk.com"}, []string{"2gis.ru"})
+	r.Now = func() time.Time { return runNow }
+	r.Sleep = func(time.Duration) {}
+	r.HTTP.Transport = rewriteTransport{target: mustParseURL(t, srv.URL), base: r.HTTP.Transport}
+
+	st, err := r.RunSiteChecks(context.Background(), leads)
+	if err != nil {
+		t.Fatalf("RunSiteChecks: %v", err)
+	}
+	if st.Found != 1 {
+		t.Errorf("Found = %d, ожидалось 1", st.Found)
+	}
+	if len(gotUA) != 1 || gotUA[0] != "TestUA/1.0" {
+		t.Errorf("User-Agent на сервере = %v, ожидалось [TestUA/1.0] (дефолтный клиент NewRunner)", gotUA)
+	}
+}
+
 // TestRunSiteChecksAllCached — свежий кэш у обоих лидов → Cached=2,
 // сетевых запросов 0, бюджет не тронут, пауз нет.
 func TestRunSiteChecksAllCached(t *testing.T) {

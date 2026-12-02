@@ -209,14 +209,23 @@ func TestFresh(t *testing.T) {
 
 // rewriteTransport — тестовая инъекция (ruling диспетчера): перед
 // RoundTrip переписывает req.URL.Scheme/Host на тест-сервер, оставляя
-// Path/Query. Реальная сеть не используется.
-type rewriteTransport struct{ target *url.URL }
+// Path/Query. base — нижележащий RoundTripper (nil → http.DefaultTransport);
+// так редирект можно наслоить ПОД обёртку дефолтного клиента (например,
+// uaTransport с User-Agent). Реальная сеть не используется.
+type rewriteTransport struct {
+	target *url.URL
+	base   http.RoundTripper
+}
 
 func (tr rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
 	r.URL.Scheme = tr.target.Scheme
 	r.URL.Host = tr.target.Host
-	return http.DefaultTransport.RoundTrip(r)
+	base := tr.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(r)
 }
 
 // mustParseURL — разбор URL тест-сервера; ошибка ломает тест.
