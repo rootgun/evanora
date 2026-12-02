@@ -176,3 +176,122 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
 	}
 	return st, nil
 }
+
+// SocialLeadResult — итог по одному лиду (Ф6 → leads.socials_live /
+// socials_checked): Live — живых ссылок (alive), Checked — проверенных
+// (alive + dead, R12; unchecked в Checked не входит).
+type SocialLeadResult struct {
+	Live    int
+	Checked int
+}
+
+// SocialStats — агрегаты RunSocials по прогону (по ссылкам): результаты
+// сетевых проверок (Alive/Dead/Unchecked) и Cached (бесплатные кэш-хиты —
+// сети и бюджета не тратят).
+type SocialStats struct {
+	Alive     int
+	Dead      int
+	Unchecked int
+	Cached    int
+}
+
+// RunSocials проходит лидов в порядке входа (Ф6 передаёт их
+// отсортированными по id ASC, §11a), ссылки каждого лида — в порядке
+// массива Socials. Каждая ссылка: свежий кэш (fresh, тот же TTL) →
+// Cached++ (сети и бюджета нет); бюджет (ОСТАТОК после RunSiteChecks —
+// общий счётчик Runner.budget) исчерпан → Unchecked++ БЕЗ записи в кэш
+// (сети нет); иначе budget++, пауза DelayMS, сетевая проверка (checkLink)
+// и PutSocialCheck — включая unchecked. Enabled=false → все ссылки
+// Unchecked (сети нет, кэш не читается и не пишется). Ошибка БД прерывает
+// обход.
+func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadResult, SocialStats, error) {
+	var st SocialStats
+	results := make([]SocialLeadResult, len(leads))
+	if !r.Enabled {
+		st.Unchecked = totalSocialLinks(leads)
+		return results, st, nil
+	}
+	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
+	if r.Now == nil {
+		r.Now = time.Now
+	}
+	if r.Sleep == nil {
+		r.Sleep = time.Sleep
+	}
+	if r.HTTP == nil {
+		r.HTTP = newHTTPClient(r.UserAgent, r.TimeoutMS)
+	}
+
+	for i, lead := range leads {
+		for _, raw := range lead.Socials {
+			if err := ctx.Err(); err != nil {
+				return results, st, err
+			}
+			key := Key(raw)
+
+			// Кэш-хит: запись свежее verify.cache_days — сети и бюджета
+			// нет. Свежий вердикт учитывается по лиду: alive → Live и
+			// Checked, dead → Checked (checked = alive+dead, R12),
+			// unchecked — ни того, ни другого. Агрегаты Alive/Dead/
+			// Unchecked — только сетевые проверки (Cached отдельно, как в
+			// SiteStats — без двойного счёта).
+			if c, found, err := r.Store.SocialCheck(key); err != nil {
+				return results, st, err
+			} else if found && fresh(c.CheckedAt, r.Now(), r.CacheDays) {
+				st.Cached++
+				switch c.Status {
+				case StatusAlive:
+					results[i].Live++
+					results[i].Checked++
+				case StatusDead:
+					results[i].Checked++
+				}
+				continue
+			}
+
+			// Бюджет исчерпан: unchecked, кэш не пишется, сети нет (§11a).
+			if r.budget >= r.MaxPerRun {
+				st.Unchecked++
+				continue
+			}
+			r.budget++
+
+			// Пауза verify.delay_ms перед СЕТЕВОЙ проверкой (включая
+			// первую: при последовательных проверках это и есть «между»).
+			r.Sleep(time.Duration(r.DelayMS) * time.Millisecond)
+
+			status := checkLink(ctx, r.HTTP, raw)
+			// Запись кэша: unchecked кэшируется с тем же TTL (R12 —
+			// «непроверенные» тоже результат для бюджета).
+			if err := r.Store.PutSocialCheck(store.SocialCheck{
+				Key:       key,
+				Status:    status,
+				CheckedAt: r.Now(),
+			}); err != nil {
+				return results, st, err
+			}
+			switch status {
+			case StatusAlive:
+				st.Alive++
+				results[i].Live++
+				results[i].Checked++
+			case StatusDead:
+				st.Dead++
+				results[i].Checked++
+			default:
+				st.Unchecked++
+			}
+		}
+	}
+	return results, st, nil
+}
+
+// totalSocialLinks — суммарное число социальных ссылок (для Enabled=false:
+// каждая ссылка — Unchecked).
+func totalSocialLinks(leads []LeadRef) int {
+	n := 0
+	for _, l := range leads {
+		n += len(l.Socials)
+	}
+	return n
+}
