@@ -137,12 +137,14 @@ func TestLoadV2Config(t *testing.T) {
 	}
 }
 
-// TestLoadDefaultsAndErrors проверяет поведение на минимальном конфиге и ошибки
-// чтения/разбора: rate.robots по умолчанию true, лишних предупреждений нет.
+// TestLoadDefaultsAndErrors проверяет поведение Load на валидном конфиге и
+// ошибки чтения/разбора: rate.robots по умолчанию true, лишних предупреждений
+// нет. Конфиг должен быть полным: с M12 недозаполненный конфиг — ошибка
+// fail-fast (см. TestLoadValidationErrors).
 func TestLoadDefaultsAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	body := "city: Тест\nrate:\n  delay_ms: 100\nstorage:\n  db: data/test.db\n"
+	body := validConfigBody
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +186,141 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// validConfigBody — полный валидный конфиг: все обязательные поля заполнены,
+// значения в допустимых диапазонах, списки niches/districts/domains непусты
+// (предупреждений о деградации нет).
+const validConfigBody = `city: Тест
+city_slug: test
+yandex_region: "43"
+user_agent: TestAgent/1.0
+score_path: ../score.yaml
+districts:
+  - Район
+niches:
+  - name: Ниша
+    rubrics:
+      - рубрика
+sources:
+  yandex: true
+  2gis: false
+filters:
+  min_reviews: 10
+  min_rating: 3.5
+  max_pages: 5
+domains:
+  booking:
+    - book.example
+  socials:
+    - social.example
+  ignore_site:
+    - agg.example
+rate:
+  delay_ms: 100
+  jitter_ms: 50
+  timeout_ms: 5000
+  retries: 2
+verify:
+  enabled: false
+  delay_ms: 1000
+  timeout_ms: 12000
+  max_per_run: 10
+  cache_days: 7
+matching:
+  coord_meters: 40
+  name_threshold: 0.8
+storage:
+  db: data/test.db
+  export_dir: out
+`
+
+// writeConfig пишет yaml (UTF-8) во временный каталог и возвращает путь.
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestLoadValidationErrors — M12: невалидные значения конфига — ошибки
+// fail-fast формата «config: <поле>: <причина>», cfg при ошибке nil.
+func TestLoadValidationErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		old     string // заменяемый фрагмент validConfigBody
+		new     string // чем заменяем
+		wantMsg string // что должно быть в сообщении ошибки
+	}{
+		{"оба источника false", "  yandex: true", "  yandex: false", "config: sources:"},
+		{"пустой city", "city: Тест", `city: ""`, "config: city:"},
+		{"пустой city_slug", "city_slug: test", `city_slug: ""`, "config: city_slug:"},
+		{"пустой yandex_region", `yandex_region: "43"`, `yandex_region: ""`, "config: yandex_region:"},
+		{"пустой user_agent", "user_agent: TestAgent/1.0", `user_agent: ""`, "config: user_agent:"},
+		{"пустой score_path", "score_path: ../score.yaml", `score_path: ""`, "config: score_path:"},
+		{"пустой storage.db", "  db: data/test.db", `  db: ""`, "config: storage.db:"},
+		{"пустой storage.export_dir", "  export_dir: out", `  export_dir: ""`, "config: storage.export_dir:"},
+		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
+		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
+		{"max_pages: 0", "max_pages: 5", "max_pages: 0", "config: filters.max_pages:"},
+		{"timeout_ms: 0", "timeout_ms: 5000", "timeout_ms: 0", "config: rate.timeout_ms:"},
+		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
+		{"jitter_ms < 0", "jitter_ms: 50", "jitter_ms: -1", "config: rate.jitter_ms:"},
+		{"retries < 0", "retries: 2", "retries: -1", "config: rate.retries:"},
+		{"max_per_run < 0", "max_per_run: 10", "max_per_run: -1", "config: verify.max_per_run:"},
+		{"cache_days < 0", "cache_days: 7", "cache_days: -1", "config: verify.cache_days:"},
+		{"coord_meters: 0", "coord_meters: 40", "coord_meters: 0", "config: matching.coord_meters:"},
+		{"name_threshold: 0", "name_threshold: 0.8", "name_threshold: 0", "config: matching.name_threshold:"},
+		{"name_threshold: 1.5", "name_threshold: 0.8", "name_threshold: 1.5", "config: matching.name_threshold:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _, err := Load(writeConfig(t, strings.Replace(validConfigBody, tt.old, tt.new, 1)))
+			if err == nil {
+				t.Fatalf("Load: ошибок не было, ожидалась ошибка %q", tt.wantMsg)
+			}
+			if cfg != nil {
+				t.Errorf("Load вернул не-nil cfg при ошибке: %+v", cfg)
+			}
+			if !strings.Contains(err.Error(), tt.wantMsg) {
+				t.Errorf("ошибка %q не содержит %q", err.Error(), tt.wantMsg)
+			}
+		})
+	}
+}
+
+// TestLoadValidationWarnings — M12: пустые niches/districts и пустые списки
+// domains — ПРЕДУПРЕЖДЕНИЯ, а не ошибки (работа возможна, функциональность
+// деградирует); каждый список — отдельное предупреждение.
+func TestLoadValidationWarnings(t *testing.T) {
+	tests := []struct {
+		name    string
+		old     string
+		wantMsg string
+	}{
+		{"пустые districts", "districts:\n  - Район\n", "districts"},
+		{"пустые niches", "niches:\n  - name: Ниша\n    rubrics:\n      - рубрика\n", "niches"},
+		{"пустой domains.booking", "  booking:\n    - book.example\n", "domains.booking"},
+		{"пустой domains.socials", "  socials:\n    - social.example\n", "domains.socials"},
+		{"пустой domains.ignore_site", "  ignore_site:\n    - agg.example\n", "domains.ignore_site"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, warnings, err := Load(writeConfig(t, strings.Replace(validConfigBody, tt.old, "", 1)))
+			if err != nil {
+				t.Fatalf("Load: %v — предупреждение не должно быть ошибкой", err)
+			}
+			if cfg == nil {
+				t.Fatal("Load вернул nil cfg без ошибки")
+			}
+			joined := strings.Join(warnings, "\n")
+			if !strings.Contains(joined, tt.wantMsg) {
+				t.Errorf("в warnings нет %q: %q", tt.wantMsg, joined)
+			}
+		})
+	}
 }
 
 // TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному

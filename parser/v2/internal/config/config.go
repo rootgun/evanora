@@ -127,8 +127,11 @@ type rawConfig struct {
 	Telegram *yaml.Node `yaml:"telegram"`
 }
 
-// Load читает config.yaml по пути path и возвращает настройки и предупреждения
-// о секциях, которые v2 игнорирует. Пути storage и score_path разрешаются
+// Load читает config.yaml по пути path и возвращает настройки и предупреждения:
+// о секциях, которые v2 игнорирует, и о пустых списках, деградирующих
+// функциональность (§2 спеки). После разбора значения валидируются (M12):
+// невалидный конфиг — ошибка fail-fast формата «config: <поле>: <причина>»,
+// cfg при ошибке не возвращается. Пути storage и score_path разрешаются
 // относительно каталога конфига.
 func Load(path string) (*Config, []string, error) {
 	data, err := os.ReadFile(path)
@@ -178,7 +181,91 @@ func Load(path string) (*Config, []string, error) {
 	cfg.Storage.DB = resolvePath(base, raw.Storage.DB)
 	cfg.Storage.ExportDir = resolvePath(base, raw.Storage.ExportDir)
 
-	return cfg, raw.warnings(), nil
+	if err := cfg.validate(); err != nil {
+		return nil, nil, err
+	}
+	return cfg, append(raw.warnings(), cfg.warnings()...), nil
+}
+
+// validate проверяет заполненность и допустимость значений конфига (M12):
+// первая же ошибка прерывает загрузку (fail-fast) и имеет формат
+// «config: <поле>: <причина>». Пустая точка (0,0)-стиля здесь не валидация:
+// отсутствие значения — это пустая строка/список, значения по умолчанию
+// (например rate.robots: true) задаются до разбора.
+func (c *Config) validate() error {
+	fail := func(field, reason string) error {
+		return fmt.Errorf("config: %s: %s", field, reason)
+	}
+	for _, f := range []struct {
+		field, value string
+	}{
+		{"city", c.City},
+		{"city_slug", c.CitySlug},
+		{"yandex_region", c.YandexRegion},
+		{"user_agent", c.UserAgent},
+		{"score_path", c.ScorePath},
+		{"storage.db", c.Storage.DB},
+		{"storage.export_dir", c.Storage.ExportDir},
+	} {
+		if f.value == "" {
+			return fail(f.field, "значение не заполнено")
+		}
+	}
+	if !c.Sources.Yandex && !c.Sources.Twogis {
+		return fail("sources", "должен быть включён хотя бы один источник (yandex, 2gis)")
+	}
+	if c.Filters.MinReviews < 0 {
+		return fail("filters.min_reviews", "значение не может быть отрицательным")
+	}
+	if c.Filters.MinRating < 0 || c.Filters.MinRating > 5 {
+		return fail("filters.min_rating", "значение должно быть в диапазоне [0, 5]")
+	}
+	if c.Filters.MaxPages < 1 {
+		return fail("filters.max_pages", "значение должно быть не меньше 1")
+	}
+	if c.Rate.TimeoutMS <= 0 {
+		return fail("rate.timeout_ms", "значение должно быть больше 0")
+	}
+	for _, r := range []struct {
+		field string
+		value int
+	}{
+		{"rate.delay_ms", c.Rate.DelayMS},
+		{"rate.jitter_ms", c.Rate.JitterMS},
+		{"rate.retries", c.Rate.Retries},
+		{"verify.max_per_run", c.Verify.MaxPerRun},
+		{"verify.cache_days", c.Verify.CacheDays},
+	} {
+		if r.value < 0 {
+			return fail(r.field, "значение не может быть отрицательным")
+		}
+	}
+	if c.Matching.CoordMeters <= 0 {
+		return fail("matching.coord_meters", "значение должно быть больше 0")
+	}
+	if c.Matching.NameThreshold <= 0 || c.Matching.NameThreshold > 1 {
+		return fail("matching.name_threshold", "значение должно быть в диапазоне (0, 1]")
+	}
+	return nil
+}
+
+// warnings перечисляет деградацию функциональности из-за пустых списков
+// (M12) — это НЕ ошибки: без niches/districts работа возможна (list-джобы
+// только из CLI -rubric), а с пустым domains-списком LinkKind не распознаёт
+// часть хостов. Каждый список — отдельное предупреждение.
+func (c *Config) warnings() []string {
+	var w []string
+	add := func(condition bool, msg string) {
+		if condition {
+			w = append(w, msg)
+		}
+	}
+	add(len(c.Niches) == 0, "niches: список пуст — list-джобы будут только из CLI -rubric")
+	add(len(c.Districts) == 0, "districts: список пуст — будут только базовые джобы")
+	add(len(c.Domains.Booking) == 0, "domains.booking: список пуст — LinkKind не распознает сервисы онлайн-записи")
+	add(len(c.Domains.Socials) == 0, "domains.socials: список пуст — LinkKind не распознает соцсети и мессенджеры")
+	add(len(c.Domains.IgnoreSite) == 0, "domains.ignore_site: список пуст — LinkKind не распознает агрегаторы")
+	return w
 }
 
 // warnings перечисляет секции v1, которые v2 не использует (§2 спеки).
