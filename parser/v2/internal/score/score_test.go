@@ -8,8 +8,8 @@ import (
 )
 
 // TestLoadRealScoreYAML проверяет загрузку реального score.yaml из корня
-// репозитория: веса по имени признака, множитель, scale, пороги и пустая
-// секция niches (V2-SPEC §6).
+// репозитория: веса по имени признака, множитель, scale, пороги и заполненную
+// секцию niches (V2-SPEC §6).
 func TestLoadRealScoreYAML(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "score.yaml")
 	spec, warnings, err := Load(path)
@@ -35,17 +35,27 @@ func TestLoadRealScoreYAML(t *testing.T) {
 	if spec.Work != 60 || spec.Queue != 45 {
 		t.Errorf("Work/Queue = %v/%v, ожидалось 60/45", spec.Work, spec.Queue)
 	}
-	if !spec.NichesEmpty {
-		t.Error("NichesEmpty = false, ожидалось true (секция niches в файле пуста)")
+	if spec.NichesEmpty {
+		t.Error("NichesEmpty = true, ожидалось false (секция niches в файле заполнена)")
 	}
-	if len(spec.Niches) != 0 {
-		t.Errorf("Niches = %v, ожидалось пусто", spec.Niches)
+	wantNiches := map[string]float64{
+		"Красота и уход":   0.6,
+		"Медицина":         0.75,
+		"Ремонт и стройка": 0.85,
+	}
+	if len(spec.Niches) != len(wantNiches) {
+		t.Errorf("len(Niches) = %d, ожидалось %d: %v", len(spec.Niches), len(wantNiches), spec.Niches)
+	}
+	for niche, want := range wantNiches {
+		if got := spec.Niches[niche]; got != want {
+			t.Errorf("Niches[%q] = %v, ожидалось %v", niche, got, want)
+		}
 	}
 
-	// Неполных секций в реальном файле нет, niches пуста — одно предупреждение.
+	// Неполных секций в реальном файле нет, niches заполнена — предупреждений нет.
 	joined := strings.Join(warnings, "\n")
-	if !strings.Contains(joined, "niches") {
-		t.Errorf("в warnings нет предупреждения о пустой niches: %q", joined)
+	if strings.Contains(joined, "niches") {
+		t.Errorf("warnings содержит предупреждение о niches при заполненной секции: %q", joined)
 	}
 	for _, forbidden := range []string{"thresholds", "features", "multiplier", "scale"} {
 		if strings.Contains(joined, forbidden) {
