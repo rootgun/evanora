@@ -252,9 +252,13 @@ const (
 )
 
 // LinkKind классифицирует хост по RECON §5: точное совпадение с доменом ИЛИ
-// суффикс *.{домен}. Приоритет: booking → social → ignore → own.
+// суффикс *.{домен}. Приоритет: пустой хост → ignore, затем booking → social →
+// ignore → own. Пустой хост — не «свой сайт» (M7).
 func LinkKind(host string, booking, socials, ignoreSite []string) Kind {
 	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return KindIgnore
+	}
 	switch {
 	case hostMatches(host, booking):
 		return KindBooking
@@ -278,6 +282,41 @@ func hostMatches(host string, domains []string) bool {
 		}
 	}
 	return false
+}
+
+// ClassifyURLs: siteURL — первый URL с хостом KindOwn; socials — KindSocial;
+// bookings — KindBooking (в порядке входа, Unique). KindIgnore и пустые хосты
+// отбрасываются. «Свой сайт» = первый хост НЕ из списков (RECON §5).
+// Именованные результаты из брифа (socials, bookings) совпали бы по имени с
+// параметром socials — в Go это одна область видимости, поэтому результаты
+// безымянные; типы вызова не меняются.
+func ClassifyURLs(rawURLs []string, booking, socials, ignoreSite []string) (string, []string, []string) {
+	var site string
+	var socialRaw, bookingRaw []string
+	for _, raw := range rawURLs {
+		host := HostOf(raw)
+		if host == "" {
+			continue
+		}
+		switch LinkKind(host, booking, socials, ignoreSite) {
+		case KindOwn:
+			if site == "" {
+				site = raw
+			}
+		case KindSocial:
+			socialRaw = append(socialRaw, raw)
+		case KindBooking:
+			bookingRaw = append(bookingRaw, raw)
+		}
+	}
+	var socialOut, bookingOut []string
+	if len(socialRaw) > 0 {
+		socialOut = Unique(socialRaw)
+	}
+	if len(bookingRaw) > 0 {
+		bookingOut = Unique(bookingRaw)
+	}
+	return site, socialOut, bookingOut
 }
 
 // HostOf извлекает хост из URL по правилам v1 (дизассемблер hostOf):

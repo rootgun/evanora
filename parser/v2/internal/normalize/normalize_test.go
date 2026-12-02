@@ -286,12 +286,62 @@ func TestLinkKind(t *testing.T) {
 		{"my-salon-kzn.ru", KindOwn},
 		{"notyclients.com", KindOwn},
 		{"yclients.com.evil.ru", KindOwn},
-		{"", KindOwn},
+		{"", KindIgnore}, // M7: пустой хост — не «свой сайт»
 	}
 	for _, c := range cases {
 		if got := LinkKind(c.host, bookingDomains, socialDomains, ignoreDomains); got != c.want {
 			t.Errorf("LinkKind(%q) = %v, ожидалось %v", c.host, got, c.want)
 		}
+	}
+}
+
+// TestLinkKindEmptyHost проверяет фикс M7: пустой хост не является «своим
+// сайтом», LinkKind("") обязан возвращать KindIgnore.
+func TestLinkKindEmptyHost(t *testing.T) {
+	if got := LinkKind("", bookingDomains, socialDomains, ignoreDomains); got != KindIgnore {
+		t.Errorf("LinkKind(\"\") = %v, ожидалось %v", got, KindIgnore)
+	}
+}
+
+// TestClassifyURLs проверяет расклад ссылок карточки по классам (RECON §5):
+// siteURL — первый хост НЕ из списков, socials/bookings — в порядке входа
+// с Unique, ignore-хосты и пустые хосты отбрасываются.
+func TestClassifyURLs(t *testing.T) {
+	booking := []string{"yclients.com"}
+	socials := []string{"vk.com"}
+	ignoreSite := []string{"2gis.ru"}
+
+	// 1. Основной расклад: пустая строка и ignore-хост отброшены.
+	in := []string{
+		"https://shokolad-kzn.ru", "",
+		"https://vk.com/shokolad", "https://yclients.com/shokolad",
+		"https://2gis.ru/foo",
+	}
+	site, gotSocials, gotBookings := ClassifyURLs(in, booking, socials, ignoreSite)
+	if site != "https://shokolad-kzn.ru" {
+		t.Errorf("siteURL = %q, ожидалось %q", site, "https://shokolad-kzn.ru")
+	}
+	if want := []string{"https://vk.com/shokolad"}; !slices.Equal(gotSocials, want) {
+		t.Errorf("socials = %v, ожидалось %v", gotSocials, want)
+	}
+	if want := []string{"https://yclients.com/shokolad"}; !slices.Equal(gotBookings, want) {
+		t.Errorf("bookings = %v, ожидалось %v", gotBookings, want)
+	}
+
+	// 2. Все ссылки из ignore → ничего; пустой вход → ничего.
+	if site, gotSocials, gotBookings = ClassifyURLs([]string{"https://2gis.ru/foo"}, booking, socials, ignoreSite); site != "" || gotSocials != nil || gotBookings != nil {
+		t.Errorf("все ignore: (%q, %v, %v), ожидалось (%q, nil, nil)", site, gotSocials, gotBookings, "")
+	}
+	if site, gotSocials, gotBookings = ClassifyURLs(nil, booking, socials, ignoreSite); site != "" || gotSocials != nil || gotBookings != nil {
+		t.Errorf("пустой вход: (%q, %v, %v), ожидалось (%q, nil, nil)", site, gotSocials, gotBookings, "")
+	}
+
+	// Unique: повторные ссылки схлопываются, порядок первого вхождения.
+	dupSite, dupSocials, dupBookings := ClassifyURLs(
+		[]string{"https://vk.com/a", "https://vk.com/a", "https://yclients.com/b", "https://yclients.com/b"},
+		booking, socials, ignoreSite)
+	if dupSite != "" || !slices.Equal(dupSocials, []string{"https://vk.com/a"}) || !slices.Equal(dupBookings, []string{"https://yclients.com/b"}) {
+		t.Errorf("дубликаты: (%q, %v, %v)", dupSite, dupSocials, dupBookings)
 	}
 }
 
