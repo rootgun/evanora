@@ -38,6 +38,11 @@ func counterServer(h func(n int32, w http.ResponseWriter, r *http.Request)) (*ht
 	return srv, &calls
 }
 
+// rtFunc — RoundTripper из функции: инъекция сетевых ошибок без сети.
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestGet_BodyOK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok-body")
@@ -314,6 +319,44 @@ func TestFetch_RetriesZero(t *testing.T) {
 	}
 	if len(rec.pauses) != 1 {
 		t.Fatalf("pauses count = %d, want 1 (no backoff) (%v)", len(rec.pauses), rec.pauses)
+	}
+}
+
+func TestFetch_ClientTimeoutRetried(t *testing.T) {
+	// Client.Timeout оборачивает свой таймаут как context.DeadlineExceeded
+	// (видно и по ошибке «(Client.Timeout exceeded …)»): это НЕ отмена ctx
+	// вызывающего — Fetch обязан ретраить и завершиться форматом
+	// «fetch … after retries: get …» (RECON §1), а не прерваться сразу.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("transport-based client must not hit the server")
+	}))
+	defer srv.Close()
+
+	rec := &sleepRecorder{}
+	c := NewWithNowSleep(Options{TimeoutMS: 1000, DelayMS: 0, JitterMS: 0, Retries: 2}, rec.sleep)
+	// Transport вместо сети: Do обернёт ошибку в url.Error — та же форма,
+	// что у реального Client.Timeout («Get "url": context deadline
+	// exceeded …»), и errors.Is(err, context.DeadlineExceeded) тоже true.
+	c.httpClient = &http.Client{
+		Timeout: time.Duration(c.opts.TimeoutMS) * time.Millisecond,
+		Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}),
+	}
+	err := c.Fetch(context.Background(), srv.URL, func(body string) error {
+		t.Error("handle must not be called on network timeout")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("want error after retries exhausted, got nil")
+	}
+	want := fmt.Sprintf("fetch %s after retries: get %s: Get %q: context deadline exceeded", srv.URL, srv.URL, srv.URL)
+	if err.Error() != want {
+		t.Fatalf("err = %q, want %q", err.Error(), want)
+	}
+	// Все Retries+1 попыток сделаны (таймаут ретраится): 3 rate-паузы + 2 бэкоффа.
+	if len(rec.pauses) != 5 {
+		t.Fatalf("pauses count = %d, want 5 (%v)", len(rec.pauses), rec.pauses)
 	}
 }
 

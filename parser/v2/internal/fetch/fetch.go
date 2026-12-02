@@ -152,8 +152,11 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, handle func(body stri
 
 		body, err := c.Get(ctx, rawURL)
 		if err != nil {
-			// Отмена/истечение ctx — не причина для ретрая.
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Отмена/истечение решается по состоянию ctx вызывающего, а не
+			// по ошибке Get: Client.Timeout оборачивает свой таймаут как
+			// context.DeadlineExceeded — это обычный таймаут запроса,
+			// ретраебельный (RECON §1).
+			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("fetch %s: %w", rawURL, err)
 			}
 			var se *statusError
