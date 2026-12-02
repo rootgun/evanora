@@ -136,3 +136,89 @@ func TestParseListFormats(t *testing.T) {
 		t.Errorf("Reviews = %d, ожидается 132 (первая последовательность цифр)", items[0].Reviews)
 	}
 }
+
+// TestParseDetail — полный разбор карточки (бриф §Task 4): все поля сверяются
+// с ожиданиями брифа дословно; LastReviewAt/BranchCount в Ф3 всегда nil.
+func TestParseDetail(t *testing.T) {
+	d, err := ParseDetail(readFixture(t, "detail.html"))
+	if err != nil {
+		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
+	}
+	if d.Rating != 4.8 {
+		t.Errorf("Rating = %v, ожидается 4.8", d.Rating)
+	}
+	if d.Reviews != 59 {
+		t.Errorf("Reviews = %d, ожидается 59", d.Reviews)
+	}
+	if d.Address != "ул. Салиха Батыева, 17" {
+		t.Errorf("Address = %q, ожидается %q", d.Address, "ул. Салиха Батыева, 17")
+	}
+	wantPhones := []string{"+7 (917) 234-93-13", "+78432911016"}
+	if len(d.Phones) != len(wantPhones) {
+		t.Fatalf("Phones = %q, ожидается %q (JSON-значения, затем tel:-href)", d.Phones, wantPhones)
+	}
+	for i, p := range wantPhones {
+		if d.Phones[i] != p {
+			t.Errorf("Phones[%d] = %q, ожидается %q", i, d.Phones[i], p)
+		}
+	}
+	wantURLs := []string{"https://vk.com/shokolad", "https://shokolad-kzn.ru", "https://2gis.ru/shokolad"}
+	if len(d.URLs) != len(wantURLs) {
+		t.Fatalf("URLs = %q, ожидается %q", d.URLs, wantURLs)
+	}
+	for i, u := range wantURLs {
+		if d.URLs[i] != u {
+			t.Errorf("URLs[%d] = %q, ожидается %q", i, d.URLs[i], u)
+		}
+	}
+	if d.SiteURL != "https://shokolad-kzn.ru" {
+		t.Errorf("SiteURL = %q, ожидается %q", d.SiteURL, "https://shokolad-kzn.ru")
+	}
+	if d.LastReviewAt != nil {
+		t.Errorf("LastReviewAt = %v, ожидается nil (Ф3: поле всегда nil)", *d.LastReviewAt)
+	}
+	if d.BranchCount != nil {
+		t.Errorf("BranchCount = %v, ожидается nil (Ф3: поле всегда nil)", *d.BranchCount)
+	}
+}
+
+// TestParseDetailBlocked — анти-бот страница → sources.ErrBlocked до разбора
+// (бриф §Task 4).
+func TestParseDetailBlocked(t *testing.T) {
+	d, err := ParseDetail(readFixture(t, "detail_blocked.html"))
+	if !errors.Is(err, sources.ErrBlocked) {
+		t.Fatalf("ParseDetail(detail_blocked): err = %v, ожидается sources.ErrBlocked", err)
+	}
+	if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
+		len(d.Phones) != 0 || len(d.URLs) != 0 ||
+		d.LastReviewAt != nil || d.BranchCount != nil {
+		t.Errorf("ParseDetail(detail_blocked): Detail = %+v, ожидается нулевой", d)
+	}
+}
+
+// TestParseDetailNoJSON — страница без JSON-блоков → нулевой Detail, nil
+// error (бриф §Task 4).
+func TestParseDetailNoJSON(t *testing.T) {
+	d, err := ParseDetail("<html><body><h1>Карточка организации</h1></body></html>")
+	if err != nil {
+		t.Fatalf("ParseDetail: err = %v, ожидается nil", err)
+	}
+	if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
+		len(d.Phones) != 0 || len(d.URLs) != 0 ||
+		d.LastReviewAt != nil || d.BranchCount != nil {
+		t.Errorf("ParseDetail: Detail = %+v, ожидается нулевой", d)
+	}
+}
+
+// TestParseDetailPhonesDedup — телефоны без дубликатов по СЫРОМУ сравнению:
+// значение «value» и tel:-href совпали → остаётся один элемент (бриф §Task 4).
+func TestParseDetailPhonesDedup(t *testing.T) {
+	page := `{"phones":[{"value":"+78432911016"}]}<a href="tel:+78432911016"></a>`
+	d, err := ParseDetail(page)
+	if err != nil {
+		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
+	}
+	if len(d.Phones) != 1 || d.Phones[0] != "+78432911016" {
+		t.Errorf("Phones = %q, ожидается [+78432911016] (один элемент)", d.Phones)
+	}
+}
