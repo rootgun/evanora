@@ -347,6 +347,71 @@ func TestScoreEmptyNamesGuard(t *testing.T) {
 	}
 }
 
+// TestScoreBrandKeyWholeWord — минор M5: ключ weakname считается совпавшим,
+// только если он равен ЦЕЛОМУ слову нормализованного имени (strings.Fields),
+// а не подстроке: «spa» ⊂ «spaghetti» больше не даёт ложный weakname.
+func TestScoreBrandKeyWholeWord(t *testing.T) {
+	base := [2]float64{55.79, 49.13}
+
+	// Ревью Ф2, RECON-минор: раньше «spa» ⊂ «spaghetti» давало ложный
+	// coords+weakname 0.84; по целым словам общих ключей нет, Similarity
+	// имён < 0.8, адреса разные — пары нет.
+	a := org("Barber Spaghetti", "ул. Баумана, 1", base[0], base[1], nil)
+	b := org("Spa Studio", "ул. Пушкина, 7", base[0], base[1], nil)
+	if got := Score(a, b, 40, 0.8); got != (Result{}) {
+		t.Errorf("Score = %+v, ожидался нулевой Result", got)
+	}
+
+	// Здоровый вектор: слово «салон» — общий ключ, равный целому слову в
+	// обоих именах (Similarity «шоколад»/«красоты» < 0.8) — coords+weakname.
+	a = org("Салон Шоколад", "ул. Баумана, 1", base[0], base[1], nil)
+	b = org("Салон красоты", "ул. Пушкина, 7", base[0], base[1], nil)
+	want := Result{Confidence: ConfCoordsWeakname, Method: MethodCoordsWeakname, Status: StatusHasSite}
+	if got := Score(a, b, 40, 0.8); got != want {
+		t.Errorf("Score = %+v, ожидалось %+v", got, want)
+	}
+}
+
+// TestScoreZeroCoordsGuard — минор M6: точка (0,0) в схеме orgs — «координат
+// нет» (lat/lon REAL DEFAULT 0), поэтому дистанционные методы (coords+name,
+// coords+weakname, name+near) требуют валидные координаты ОБЕИХ сторон;
+// phone и address+name от координат не зависят и guard-ом не режутся.
+func TestScoreZeroCoordsGuard(t *testing.T) {
+	// Оба (0,0), сильное имя, адреса разные: раньше ложный coords+name 0.93
+	// (DistanceMeters(0,0,0,0) == 0 ≤ порога) — теперь пары нет.
+	a := org("Барбершоп Топ Ган", "ул. Баумана, 1", 0, 0, nil)
+	b := org("Барбершоп Топ Ган", "ул. Пушкина, 7", 0, 0, nil)
+	if got := Score(a, b, 40, 0.8); got != (Result{}) {
+		t.Errorf("Score(оба (0,0), разные адреса) = %+v, ожидался нулевой Result", got)
+	}
+
+	// Оба (0,0), адреса равны, сильное имя — address+name 0.95 не режется.
+	a = org("Студия Флора", "ул. Баумана, 1", 0, 0, nil)
+	b = org("Студия Флора", "ул. Баумана, 1", 0, 0, nil)
+	want := Result{Confidence: ConfAddressName, Method: MethodAddressName, Status: StatusHasSite}
+	if got := Score(a, b, 40, 0.8); got != want {
+		t.Errorf("Score(оба (0,0), равный адрес, сильное имя) = %+v, ожидалось %+v", got, want)
+	}
+
+	// Оба (0,0), адреса равны, слабое имя (общий ключ целым словом) —
+	// address+name 0.80 не режется.
+	a = org("Салон Алиса", "ул. Баумана, 1", 0, 0, nil)
+	b = org("Салон Борис", "ул. Баумана, 1", 0, 0, nil)
+	want = Result{Confidence: ConfAddressNameWeak, Method: MethodAddressName, Status: StatusHasSite}
+	if got := Score(a, b, 40, 0.8); got != want {
+		t.Errorf("Score(оба (0,0), равный адрес, слабое имя) = %+v, ожидалось %+v", got, want)
+	}
+
+	// Хватило бы и одной невалидной стороны: (0,0) и точка в 300 м от
+	// нулевого меридиана — без guard name+near сработал бы (dist ≈ 300 ≤ 500),
+	// с guard дистанционные методы не применяются вовсе.
+	a = org("Барбершоп Топ Ган", "ул. Баумана, 1", 0, 0, nil)
+	b = org("Барбершоп Топ Ган", "ул. Пушкина, 7", latDelta(300), 0, nil)
+	if got := Score(a, b, 40, 0.8); got != (Result{}) {
+		t.Errorf("Score(одна (0,0)) = %+v, ожидался нулевой Result", got)
+	}
+}
+
 // TestScoreSymmetric — Score симметричен: перестановка аргументов не меняет
 // результат (все условия таблицы симметричны).
 func TestScoreSymmetric(t *testing.T) {

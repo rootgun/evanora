@@ -9,7 +9,8 @@
 //	phone+near      matched    0.85       телефон равен, дистанция ≤500 м
 //	phone+far       ambiguous  0.60       телефон равен, дистанция ≤2000 м
 //	coords+name     matched    0.93       ≤coordMeters и Similarity ≥ nameThreshold
-//	coords+weakname has_site   0.84       ≤coordMeters, имена пересекаются по BrandKeys
+//	coords+weakname has_site   0.84       ≤coordMeters, имена пересекаются по
+//	                                      BrandKeys (ключ = целое слово)
 //	address+name    has_site   0.95/0.80  адреса равны; 0.95 при Similarity ≥
 //	                                      nameThreshold, иначе 0.80 (weakname)
 //	name+near       ambiguous  0.72       Similarity ≥ nameThreshold, дистанция ≤500 м
@@ -99,6 +100,11 @@ type Result struct {
 // coordMeters — порог точных координат (config matching.coord_meters, v1: 40),
 // nameThreshold — порог Similarity имён (matching.name_threshold, v1: 0.8);
 // дистанционная и именная границы включительные (≤ и ≥).
+//
+// Минор M6 (ревью Ф2): точка (0,0) в схеме orgs — «координат нет» (lat/lon
+// REAL DEFAULT 0), поэтому дистанционные методы coords+name, coords+weakname
+// и name+near требуют валидные координаты ОБЕИХ сторон; phone и address+name
+// от координат не зависят и guard-ом не режутся.
 func Score(a, b store.Org, coordMeters int, nameThreshold float64) Result {
 	if phonesEqual(a, b) {
 		// Равенство нормализованных телефонов — метод phone (0.98,
@@ -119,12 +125,20 @@ func Score(a, b store.Org, coordMeters int, nameThreshold float64) Result {
 	sim := normalize.Similarity(nameA, nameB)
 	strong := sim >= nameThreshold
 	weak := sharesBrandKey(nameA, nameB)
-	dist := normalize.DistanceMeters(a.Lat, a.Lon, b.Lat, b.Lon)
+	// Guard координат (минор M6): (0,0) — «координат нет», дистанция такой
+	// пары бессмысленна (DistanceMeters(0,0,0,0) == 0 ≤ порога давал ложный
+	// coords+name). Дистанционные методы требуют валидных координат обеих
+	// сторон; без них дистанция вообще не вычисляется.
+	coordsOK := validCoords(a) && validCoords(b)
+	var dist float64
+	if coordsOK {
+		dist = normalize.DistanceMeters(a.Lat, a.Lon, b.Lat, b.Lon)
+	}
 
 	switch {
-	case dist <= float64(coordMeters) && strong:
+	case coordsOK && dist <= float64(coordMeters) && strong:
 		return Result{Confidence: ConfCoordsName, Method: MethodCoordsName, Status: StatusMatched}
-	case dist <= float64(coordMeters) && weak:
+	case coordsOK && dist <= float64(coordMeters) && weak:
 		return Result{Confidence: ConfCoordsWeakname, Method: MethodCoordsWeakname, Status: StatusHasSite}
 	case addressOf(a) != "" && addressOf(a) == addressOf(b) && (strong || weak):
 		// address+name: адреса равны и имена совпадают сильно (Similarity
@@ -133,10 +147,16 @@ func Score(a, b store.Org, coordMeters int, nameThreshold float64) Result {
 			return Result{Confidence: ConfAddressName, Method: MethodAddressName, Status: StatusHasSite}
 		}
 		return Result{Confidence: ConfAddressNameWeak, Method: MethodAddressName, Status: StatusHasSite}
-	case dist <= NearMeters && strong:
+	case coordsOK && dist <= NearMeters && strong:
 		return Result{Confidence: ConfNameNear, Method: MethodNameNear, Status: StatusAmbiguous}
 	}
 	return Result{} // пары нет
+}
+
+// validCoords сообщает, что координаты заданы: в схеме orgs lat/lon REAL
+// DEFAULT 0, поэтому точка (0,0) означает «координат нет» (минор M6).
+func validCoords(o store.Org) bool {
+	return !(o.Lat == 0 && o.Lon == 0)
 }
 
 // nameOf возвращает нормализованное имя: поле NameNorm, а при пустом —
@@ -184,12 +204,29 @@ func phoneSet(raw []string) map[string]struct{} {
 }
 
 // sharesBrandKey — слабое сравнение имён (weakname, RECON §6): в обоих
-// нормализованных именах встречается одно и то же слово-ключ из BrandKeys.
+// нормализованных именах есть одно и то же слово-ключ из BrandKeys. Ключ
+// сравнивается с ЦЕЛЫМ словом имени (разбиение по пробелам), не с подстрокой —
+// иначе «spa» ⊂ «spaghetti» давал ложный weakname (ревью Ф2, минор M5).
 func sharesBrandKey(nameA, nameB string) bool {
+	wordsA := wordSet(nameA)
+	wordsB := wordSet(nameB)
 	for _, key := range BrandKeys {
-		if strings.Contains(nameA, key) && strings.Contains(nameB, key) {
-			return true
+		if _, okA := wordsA[key]; okA {
+			if _, okB := wordsB[key]; okB {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// wordSet собирает множество слов нормализованного имени (разбиение по
+// пробелам — strings.Fields).
+func wordSet(name string) map[string]struct{} {
+	fields := strings.Fields(name)
+	set := make(map[string]struct{}, len(fields))
+	for _, w := range fields {
+		set[w] = struct{}{}
+	}
+	return set
 }
