@@ -224,6 +224,11 @@ func TestFailJob(t *testing.T) {
 		t.Fatal("ClaimNextJob №2: ok = false, want true")
 	}
 
+	// FailJob переписывает updated_at (как claim/done, RECON §1): пин
+	// старого таймстемпа до вызова — иначе ассерт After(2000-01-01)
+	// истинен и без записи.
+	const fake = "2000-01-01T00:00:00Z"
+	setUpdatedAt(t, s, job2.ID, fake)
 	if err := s.FailJob(job2.ID, "fetch twogis: 503"); err != nil {
 		t.Fatalf("FailJob: %v", err)
 	}
