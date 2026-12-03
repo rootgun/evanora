@@ -7,13 +7,18 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"strconv"
 
+	"evanora/parser/v2/internal/export"
+	"evanora/parser/v2/internal/fetch"
 	"evanora/parser/v2/internal/sources/yandex"
 	"evanora/parser/v2/internal/store"
+	"evanora/parser/v2/internal/verify"
 )
 
 // Имена источников в jobs/orgs (§8) — литералы эталона v1.
@@ -34,28 +39,47 @@ type pageFetcher func(ctx context.Context, url string, handle func(body string) 
 // орг, по ключу "<source>/<source_id>" (порядок первого вхождения;
 // потребители Task 4 — niche/categories). stderr — поток сигнала
 // «0 организаций» (ruling Review Focus №4: не errors, не exit);
-// newPipeline ставит os.Stderr, тесты подменяют.
+// newPipeline ставит os.Stderr, тесты подменяют. fetchPage — сеть фаз
+// list/detail: прод-реализация client.Fetch (newPipeline), тесты
+// подменяют поле (стаб без сети); runner — см. verify.go.
 type pipeline struct {
 	a          *app
 	stderr     io.Writer
 	minReviews int
 	minRating  float64
 	rubricRuns map[string][]string
+	fetchPage  pageFetcher
+	opts       *options // флаги команды run (maxPages/rubric/source/minReviews)
+	// runner — Runner verify-фазы; прод создаётся лениво в verifyRunner
+	// (verify.NewRunner, боевые инъекции), тесты подменяют напрямую
+	// (инъекция — как pageFetcher; см. verify.go).
+	runner *verify.Runner
 }
 
 // newPipeline собирает конвейер прогона: пороги (а)/(б) вычисляются
-// один раз (состояние пайплайна, не глобал), память rubricRuns пустая.
+// один раз (состояние пайплайна, не глобал), память rubricRuns пустая,
+// fetchPage — прод-сеть (fetch.Client: User-Agent, rate, ретраи Ф4).
 func newPipeline(a *app, opts *options) *pipeline {
 	minReviews := a.cfg.Filters.MinReviews
 	if opts.minReviews > 0 {
 		minReviews = opts.minReviews
 	}
+	client := fetch.New(fetch.Options{
+		UserAgent: a.cfg.UserAgent,
+		TimeoutMS: a.cfg.Rate.TimeoutMS,
+		DelayMS:   a.cfg.Rate.DelayMS,
+		JitterMS:  a.cfg.Rate.JitterMS,
+		Retries:   a.cfg.Rate.Retries,
+		Robots:    a.cfg.Rate.Robots,
+	})
 	return &pipeline{
 		a:          a,
 		stderr:     os.Stderr,
 		minReviews: minReviews,
 		minRating:  a.cfg.Filters.MinRating,
 		rubricRuns: map[string][]string{},
+		fetchPage:  client.Fetch,
+		opts:       opts,
 	}
 }
 
@@ -149,4 +173,148 @@ func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
 		}
 	}
 	return p.a.st.EnqueueJobs(runID, js)
+}
+
+// collectExport собирает вход WriteAll из БД (§7): лиды/ошибки/ambiguous
+// прогона, счётчики orgs и джобов (pending/failed). Общий для cmdRun и
+// cmdRecompute (cmdExport собирает по-своему — историческая сигнатура).
+func collectExport(a *app, run *store.Run) (export.Input, []store.Lead, error) {
+	leads, err := a.st.LeadsByRun(run.ID)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("leads run %d: %w", run.ID, err)
+	}
+	errs, err := a.st.ErrorsByRun(run.ID)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("errors run %d: %w", run.ID, err)
+	}
+	amb, err := a.st.AmbiguousByRun(run.ID)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("ambiguous run %d: %w", run.ID, err)
+	}
+	orgs, err := a.st.OrgCounts(run.ID)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("orgs run %d: %w", run.ID, err)
+	}
+	pending, err := a.st.CountJobs(run.ID, store.StatePending)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("pending jobs run %d: %w", run.ID, err)
+	}
+	failed, err := a.st.CountJobs(run.ID, store.StateFailed)
+	if err != nil {
+		return export.Input{}, nil, fmt.Errorf("failed jobs run %d: %w", run.ID, err)
+	}
+	return export.Input{
+		Run:    *run,
+		Limits: export.Limits{MinReviews: a.cfg.Filters.MinReviews, MinRating: a.cfg.Filters.MinRating},
+		Leads:  leads, Errors: errs, Ambiguous: amb, Orgs: orgs,
+		PendingJobs: pending, FailedJobs: failed,
+	}, leads, nil
+}
+
+// cmdRun — команда run (§11): полный пайплайн §3 над прогоном. ctx —
+// signal.NotifyContext(os.Interrupt) (отмена — закрытие прогона с
+// ошибкой); пайплайн живёт в pipeline.runCommand — p.fetchPage и
+// p.runner инъектируются там (тесты подменяют поле до вызова).
+func cmdRun(a *app, opts *options, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	p := newPipeline(a, opts)
+	p.stderr = stderr // writer-инъекция: сводки/сигнал — поток команды
+	return p.runCommand(ctx)
+}
+
+// runCommand — пайплайн §3: list → detail → match → лиды → verify →
+// solvency → FinishRun → WriteAll (13 файлов §7; решение диспетчера:
+// FinishRun до экспорта — summary эталонного вида, §7). ЛЮБАЯ ошибка
+// фазы (в т.ч. отмена ctx): FailJob/AddError текущего джоба уже сделаны
+// фазами — прогон закрывается FinishRun(errText), exit 1, экспорт не
+// пишется. Штатный проход с failed-джобами: экспорт написан, runs.error
+// перезаписан, exit 1. Успех: exit 0.
+func (p *pipeline) runCommand(ctx context.Context) int {
+	a := p.a
+	runID, err := a.st.CreateRun(a.cfg.City)
+	if err != nil {
+		fmt.Fprintf(p.stderr, "run: %v\n", err)
+		return exitFail
+	}
+	// failRun закрывает прогон с ошибкой (status finished) и даёт exit 1.
+	failRun := func(err error) int {
+		fmt.Fprintf(p.stderr, "run: %v\n", err)
+		if ferr := a.st.FinishRun(runID, err.Error()); ferr != nil {
+			fmt.Fprintf(p.stderr, "run: finish: %v\n", ferr)
+		}
+		return exitFail
+	}
+
+	if _, err := p.prepareListJobs(runID, p.opts); err != nil {
+		return failRun(fmt.Errorf("подготовка list-джобов: %w", err))
+	}
+	if err := p.runListPhase(ctx, p.fetchPage, runID); err != nil {
+		return failRun(err)
+	}
+	if err := a.st.MarkDetailsPrepared(runID); err != nil {
+		return failRun(fmt.Errorf("mark details_prepared: %w", err))
+	}
+	if err := p.runDetailPhase(ctx, p.fetchPage, runID); err != nil {
+		return failRun(err)
+	}
+	if err := p.runMatchPhase(runID); err != nil {
+		return failRun(fmt.Errorf("match: %w", err))
+	}
+	if err := p.buildLeads(runID, p.minReviews, p.minRating); err != nil {
+		return failRun(fmt.Errorf("лиды: %w", err))
+	}
+	siteStats, socialStats, err := p.runVerifyPhase(ctx, runID)
+	if err != nil {
+		return failRun(err)
+	}
+	if err := p.runSolvencyPhase(runID); err != nil {
+		return failRun(fmt.Errorf("solvency: %w", err))
+	}
+
+	// FinishRun ДО WriteAll (решение диспетчера: план Task 5 ошибочен
+	// против спеки §7/эталона — summary.json эталонного прогона имеет
+	// status finished и finished_at НЕ null). Прогон закрывается, Run
+	// перечитывается из БД — collectExport собирает summary эталонного
+	// вида. При ошибке/отмене — failRun (FinishRun с errText) и БЕЗ
+	// WriteAll (summary не создаётся).
+	if err := a.st.FinishRun(runID, ""); err != nil {
+		return failRun(fmt.Errorf("finish: %w", err))
+	}
+	run, ok, err := a.st.Run(runID)
+	if err != nil || !ok {
+		return failRun(fmt.Errorf("прогон %d: %w", runID, err))
+	}
+	input, leads, err := collectExport(a, run)
+	if err != nil {
+		return failRun(err)
+	}
+	if _, err := export.WriteAll(a.cfg.Storage.ExportDir, input); err != nil {
+		return failRun(fmt.Errorf("export: %w", err))
+	}
+
+	// failed-джобы — прогон завершён с ошибками: runs.error перезаписан
+	// (summary уже написан; детали — в errors.csv/джобах), exit 1.
+	failed, err := a.st.CountJobs(runID, store.StateFailed)
+	if err != nil {
+		return failRun(fmt.Errorf("count failed jobs: %w", err))
+	}
+	if failed > 0 {
+		msg := fmt.Sprintf("завершено с ошибками: %d джобов failed", failed)
+		fmt.Fprintf(p.stderr, "run: %s\n", msg)
+		if err := a.st.FinishRun(runID, msg); err != nil {
+			fmt.Fprintf(p.stderr, "run: finish: %v\n", err)
+			return exitFail
+		}
+		return exitFail
+	}
+
+	// Сводка фаз в stderr (формат свободный): orgs/лиды/verify-статы.
+	orgs := input.Orgs
+	fmt.Fprintf(p.stderr,
+		"run: прогон %d — orgs %d (yandex %d, 2gis %d, details %d), лидов %d, site found/not_found/inconclusive/skipped %d/%d/%d/%d, socials alive/dead/unchecked %d/%d/%d\n",
+		runID, orgs.Total, orgs.Yandex, orgs.Twogis, orgs.Details, len(leads),
+		siteStats.Found, siteStats.NotFound, siteStats.Inconclusive, siteStats.Skipped,
+		socialStats.Alive, socialStats.Dead, socialStats.Unchecked)
+	return 0
 }

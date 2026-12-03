@@ -1,5 +1,5 @@
-// Package cli — командная строка парсера v2 (V2-SPEC §11): команды
-// export/status реализованы (Ф6), run/recompute — заглушки до Tasks 5/6.
+// Package cli — командная строка парсера v2 (V2-SPEC §11): все четыре
+// команды реализованы (Ф6): run (пайплайн §3), status, recompute, export.
 package cli
 
 import (
@@ -12,7 +12,6 @@ import (
 
 const (
 	exitUsage = 2 // ошибка использования: неизвестная команда или флаг
-	exitStub  = 3 // команда ещё не реализована (run/recompute — Tasks 5/6)
 )
 
 // options — разобранные флаги командной строки.
@@ -66,12 +65,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	// run/recompute реализуются в Tasks 5/6 — заглушки до конфига и БД.
-	if cmd == "run" || cmd == "recompute" {
-		fmt.Fprintf(stderr, "%s: Ф3+: не реализовано\n", cmd)
-		return exitStub
-	}
-
 	a, err := openApp(opts.config)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
@@ -79,10 +72,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.st.Close()
 
-	if cmd == "export" {
+	switch cmd {
+	case "export":
 		return cmdExport(a, opts, stderr)
+	case "status":
+		return cmdStatus(a, opts, stdout, stderr)
+	case "run":
+		return cmdRun(a, opts, stderr)
+	default: // recompute (вход проверен выше)
+		return cmdRecompute(a, opts, stdout, stderr)
 	}
-	return cmdStatus(a, opts, stdout, stderr)
 }
 
 // newFlagSet собирает набор флагов команды; run и тесты используют его.

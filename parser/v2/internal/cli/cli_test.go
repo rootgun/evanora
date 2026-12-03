@@ -15,20 +15,23 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 	return code, out.String(), errb.String()
 }
 
-// TestStubCommandsReturn3 — заглушки до Tasks 5/6: только run/recompute
-// возвращают 3; export/status — реальные команды (exitFail 0/1).
-func TestStubCommandsReturn3(t *testing.T) {
+// TestRunRecomputeNeedConfig — заглушки сняты (Tasks 5/6): run/recompute
+// реальные команды — без конфига ошибка открытия (код 1, exitFail).
+func TestRunRecomputeNeedConfig(t *testing.T) {
 	for _, cmd := range []string{"run", "recompute"} {
 		t.Run(cmd, func(t *testing.T) {
-			code, stdout, stderr := runCLI(cmd)
-			if code != 3 {
-				t.Fatalf("код = %d, ожидалось 3", code)
+			code, stdout, stderr := runCLI(cmd, "-config", "нет-такого-файла.yaml")
+			if code != 1 {
+				t.Fatalf("код = %d, ожидалось 1 (exitFail)", code)
 			}
 			if stdout != "" {
 				t.Errorf("stdout должен быть пуст, получено %q", stdout)
 			}
-			if !strings.Contains(stderr, "Ф3+: не реализовано") {
-				t.Errorf("в stderr нет заглушки «Ф3+: не реализовано», получено %q", stderr)
+			if !strings.Contains(stderr, "config") {
+				t.Errorf("в stderr нет ошибки конфига, получено %q", stderr)
+			}
+			if strings.Contains(stderr, "не реализовано") {
+				t.Errorf("в stderr осталась заглушка: %q", stderr)
 			}
 		})
 	}
@@ -85,8 +88,8 @@ func TestFlagsParsed(t *testing.T) {
 		"-max-pages", "3",
 		"-min-reviews", "10",
 	)
-	if code != 3 {
-		t.Fatalf("код = %d, ожидалось 3; stderr: %q", code, stderr)
+	if code != 1 {
+		t.Fatalf("код = %d, ожидалось 1 (run реальна: несуществующий конфиг); stderr: %q", code, stderr)
 	}
 	if strings.Contains(stderr, "flag provided but not defined") {
 		t.Errorf("флаг не распознан: %q", stderr)
