@@ -1,7 +1,5 @@
-// Package cli — командная строка парсера v2.
-//
-// Пока это каркас: команды разбираются и валидируются, но пайплайн появится
-// в Ф3+ и вернёт код 3 («не реализовано»).
+// Package cli — командная строка парсера v2 (V2-SPEC §11): команды
+// export/status реализованы (Ф6), run/recompute — заглушки до Tasks 5/6.
 package cli
 
 import (
@@ -14,7 +12,7 @@ import (
 
 const (
 	exitUsage = 2 // ошибка использования: неизвестная команда или флаг
-	exitStub  = 3 // команда ещё не реализована (Ф3+)
+	exitStub  = 3 // команда ещё не реализована (run/recompute — Tasks 5/6)
 )
 
 // options — разобранные флаги командной строки.
@@ -68,8 +66,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 
-	fmt.Fprintf(stderr, "%s: Ф3+: не реализовано\n", cmd)
-	return exitStub
+	// run/recompute реализуются в Tasks 5/6 — заглушки до конфига и БД.
+	if cmd == "run" || cmd == "recompute" {
+		fmt.Fprintf(stderr, "%s: Ф3+: не реализовано\n", cmd)
+		return exitStub
+	}
+
+	a, err := openApp(opts.config)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
+		return exitFail
+	}
+	defer a.st.Close()
+
+	if cmd == "export" {
+		return cmdExport(a, opts, stderr)
+	}
+	return cmdStatus(a, opts, stdout, stderr)
 }
 
 // newFlagSet собирает набор флагов команды; run и тесты используют его.

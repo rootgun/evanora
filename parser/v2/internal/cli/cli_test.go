@@ -15,8 +15,10 @@ func runCLI(args ...string) (code int, stdout, stderr string) {
 	return code, out.String(), errb.String()
 }
 
+// TestStubCommandsReturn3 — заглушки до Tasks 5/6: только run/recompute
+// возвращают 3; export/status — реальные команды (exitFail 0/1).
 func TestStubCommandsReturn3(t *testing.T) {
-	for _, cmd := range []string{"run", "status", "recompute", "export"} {
+	for _, cmd := range []string{"run", "recompute"} {
 		t.Run(cmd, func(t *testing.T) {
 			code, stdout, stderr := runCLI(cmd)
 			if code != 3 {
@@ -27,6 +29,25 @@ func TestStubCommandsReturn3(t *testing.T) {
 			}
 			if !strings.Contains(stderr, "Ф3+: не реализовано") {
 				t.Errorf("в stderr нет заглушки «Ф3+: не реализовано», получено %q", stderr)
+			}
+		})
+	}
+}
+
+// TestRealCommandsNeedConfig — export/status реализованы: без конфига
+// ошибка открытия (код 1, exitFail), stderr непустой.
+func TestRealCommandsNeedConfig(t *testing.T) {
+	for _, cmd := range []string{"export", "status"} {
+		t.Run(cmd, func(t *testing.T) {
+			code, stdout, stderr := runCLI(cmd, "-config", "нет-такого-файла.yaml")
+			if code != 1 {
+				t.Fatalf("код = %d, ожидалось 1 (exitFail)", code)
+			}
+			if stdout != "" {
+				t.Errorf("stdout должен быть пуст, получено %q", stdout)
+			}
+			if !strings.Contains(stderr, "config") {
+				t.Errorf("в stderr нет ошибки конфига, получено %q", stderr)
 			}
 		})
 	}
@@ -72,12 +93,18 @@ func TestFlagsParsed(t *testing.T) {
 	}
 }
 
+// TestSourceValues — валидация -source происходит до открытия конфига:
+// все допустимые значения проходят дальше (код 1 — от несуществующего
+// конфига, не usage), недопустимый не появляется.
 func TestSourceValues(t *testing.T) {
 	for _, src := range []string{"yandex", "2gis", "both"} {
 		t.Run(src, func(t *testing.T) {
-			code, _, stderr := runCLI("status", "-source", src)
-			if code != 3 {
-				t.Fatalf("-source %s: код = %d, ожидалось 3; stderr: %q", src, code, stderr)
+			code, _, stderr := runCLI("status", "-config", "нет-такого.yaml", "-source", src)
+			if code != 1 {
+				t.Fatalf("-source %s: код = %d, ожидалось 1; stderr: %q", src, code, stderr)
+			}
+			if strings.Contains(stderr, "недопустимый -source") {
+				t.Errorf("-source %s отвергнут как недопустимый: %q", src, stderr)
 			}
 		})
 	}
@@ -111,10 +138,11 @@ func TestRubricFlagRepeatable(t *testing.T) {
 	}
 }
 
-// TestMainWiring — исходные кейсы из брифа: Main не паникует и возвращает коды.
+// TestMainWiring — Main не паникует и возвращает коды: status по
+// несуществующему конфигу — 1 (exitFail), неизвестная команда — 2.
 func TestMainWiring(t *testing.T) {
-	if code := Main([]string{"status", "-config", "x.yaml"}); code != 3 {
-		t.Fatalf("Main(status): код = %d, ожидалось 3", code)
+	if code := Main([]string{"status", "-config", "x.yaml"}); code != 1 {
+		t.Fatalf("Main(status): код = %d, ожидалось 1", code)
 	}
 	if code := Main([]string{"bogus"}); code != 2 {
 		t.Fatalf("Main(bogus): код = %d, ожидалось 2", code)
