@@ -162,3 +162,33 @@ R9 в спеке есть, в DECISIONS нет — если это решени�
 Передачи в Ф7: живая golden-сверка на свежем прогоне (приём id-сдвига в golden_test рассчитан на непрерывную вставку; при реальном v2-прогоне id пойдут подряд по определению); R11/R7-отклонения сверить на живых файлах; DDG-маркеры и абсолютные firm-href 2ГИС — из передач Ф4/Ф3.
 
 Пуш 8 коммитов (7 фазы + эта запись) — по решению человека.
+## 2026-12-04 — Ф6 закрыт (запись диспетчера SDD)
+
+Диапазон: b4310b5..5f86b7e = 11 коммитов (store db3f478/7d6c294; cli 781a7e7/dd6d4f3/56e94e0/8f776bc/6a67af7/f2464ac/2e4b6c5/a66f028; docs b4310b5/5f86b7e). План: docs/superpowers/plans/2026-12-03-parser-v2-cli.md (6 задач, батчи 1+2, 3+4, 5+6). Леджер: .superpowers/sdd/parser-v2-cli/progress.md.
+
+Сделано: internal/cli — реальные команды run/status/recompute/export (§11; exitStub снят), пайплайн §3 целиком (list→detail→match→лиды→verify→solvency→FinishRun→WriteAll), cancellable ctx, отмена→errors форматом Ф4, порог R5 ровно в двух точках (а)/(б), verify RunSiteChecks строго до RunSocials на одном Runner (общий бюджет), solvency один раз после verify (R14), recompute без сети (кэш social_checks не читается), status JSON R8, WriteAll по 13 файлам, FinishRun/summary согласованы. store: OrgBySourceID/OrgsByRun/MatchesByRun/SiteCheckCounts/SocialCheckCounts/UpdateLeadSocials. Тесты: полный ./... — 18 ok / 0 FAIL (-count=1), vet/build/gofmt чисто; golden §12c остаются зелёными; live-прогоны и сеть — Ф7.
+
+Ревью: каждый батч — ревью critic + scoped re-review фиксов («чисто» после фиксов); финальное ревью ветки — With fixes → 2 фикс-раунда → чисто (последний фикс a66f028 динамическим ревью после ревью не покрывался — прогон диспетчера 18 ok / 0 FAIL).
+
+Rulings I made (исчерпывающе):
+- R-Ф6-1 (план-дефект): формулировка Task 4 «confidence/method из match» неверна — колонки method в leads нет (schema.go); method хранится только в matches/ambiguous.csv. План не правился пост-фактум, зафиксировано ревью.
+- R-Ф6-2 (план-дефект): Task 5 «WriteAll→FinishRun» против §7/эталона (summary run 24: status finished, finished_at не null) — исправлено на FinishRun ДО WriteAll с перечитыванием Run (фикс a66f028: один FinishRun, при failed-джобах текст «завершено с ошибками: N» до collectExport; exit 1 при failed>0 — выбор v2, §3 exit не задаёт).
+- R-Ф6-3: пороги — точка (б) единственная для лидов; verify без третьей фильтрации (§11a «passing-лидов» по построению); collectExport: run-путь — p-пороги (флаг -min-reviews), recompute/export — cfg-порог; перегенерация флагового прогона по -run N с конфиг-порогом может выкинуть лиды под конфиг-порог (PARITY §9; на эталоны не влияет; при потребности — решение человека/Ф7).
+- R-Ф6-4: «базовый query = рубрика» (listURL) — обоснование RECON §4, подтверждено критиком.
+- R-Ф6-5: single-исключение (орг в любой matched-паре не single); LastReviewAt/BranchCount both — от Яндекса; пустой -source = both; UpsertMatch без RunID (currentRunIDExpr); чужой джоб в фазе → ResetRunningJobs+return; MatchesByRun как третье store-расширение.
+- R-Ф6-6: сигнатуры cmd* с io.Writer-инъекциями (консистентность, тесты); предупреждения config/score — os.Stderr при openApp (парк: не в инжектируемый writer).
+- R-Ф6-7: «0 организаций» — только 2ГИС, stderr, не errors (передача Ф3); список мессенджеров {wa.me, whatsapp.com, t.me, telegram.me, max.ru} — суффиксный матч; status-skipped формула (см. PARITY §9).
+- R-Ф6-8: тест-фикстуры — тест-числа (leads 2→3 в status_test, Confidence 0.98 = match.ConfPhone, «59 отзывов» вместо «59 оценок») — не эталоны; парсер Ф3 не тронут (стем «оценк» не матчит «оценок» — факт для Ф7).
+- R-Ф6-9: shell-политика билдера в этом цикле давала только gofmt — прогоны TDD/гейты делал диспетчер (прецедент Ф5 в расширенной форме); MatchesByRun/OrgsByRun/OrgBySourceID добавлены билдером в store/cli.go с тестами.
+- R-Ф6-10: PARITY §9 «CLI и пайплайн (Ф6)» — 17 пунктов, все «выбор v2», закрытие Ф7 (коммит 5f86b7e).
+
+Передачи в Ф7:
+- Живые прогоны 1–2 районов/ниш (§13): пороги во всех выходах, solvency 0..115, last_review_at/branch_count NULL с причиной; live-сверка PARITY §9 (site_url, both-сборка, «Прочее», мессенджеры, merge, сигнал 0 организаций, базовый query=рубрика).
+- 2ГИС может отдавать «N оценок» — регэксп v1 «оценк» не матчит форму «оценок» (факт Ф3, R-Ф6-8) — живая сверка.
+- ClaimNextJob однопроцессная модель под нагрузкой; отмена по Ctrl-C в live-режиме; exit 1 при failed-джобах — согласовать с конвейером VPS (cron).
+- DDG inconclusive-маркеры, robots, DDG-редиректы — передачи Ф4 в силе.
+- status skipped-формула на реальном кэше; перформанс N+1 SELECT skipped (парк — при потребности «key IN»).
+
+Открытые вопросы человеку:
+- Пуш b4310b5..5f86b7e (11 коммитов) в origin/main — по решению человека (журнал «Ф5 закрыт» пуш отложен решением человека).
+- Ф7 (живые прогоны/приёмка) — не начинать без отдельного «ок».
