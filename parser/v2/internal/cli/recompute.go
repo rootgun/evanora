@@ -43,8 +43,11 @@ func cmdRecompute(a *app, opts *options, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// WriteAll: 13 файлов §7 перегенерированы по текущим данным.
-	input, leads, err := collectExport(a, run)
+	// WriteAll: 13 файлов §7 перегенерированы по текущим данным. Порог —
+	// из конфига: §11 не определяет порог флага для recompute (флаг
+	// -min-reviews задаётся в run-команде при создании прогона).
+	input, leads, err := collectExport(a, run,
+		a.cfg.Filters.MinReviews, a.cfg.Filters.MinRating)
 	if err != nil {
 		fmt.Fprintf(stderr, "recompute: %v\n", err)
 		return exitFail

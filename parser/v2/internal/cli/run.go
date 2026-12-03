@@ -176,9 +176,13 @@ func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
 }
 
 // collectExport собирает вход WriteAll из БД (§7): лиды/ошибки/ambiguous
-// прогона, счётчики orgs и джобов (pending/failed). Общий для cmdRun и
-// cmdRecompute (cmdExport собирает по-своему — историческая сигнатура).
-func collectExport(a *app, run *store.Run) (export.Input, []store.Lead, error) {
+// прогона, счётчики orgs и джобов (pending/failed). minReviews/minRating —
+// тот же порог R5, что применён в точке (б) ЭТОГО пути: cmdRun передаёт
+// пороги пайплайна (флаг -min-reviews разрешён), cmdRecompute — из
+// конфига (§11: порог флага в recompute-семантике не определён).
+// Общий для cmdRun и cmdRecompute (cmdExport собирает по-своему —
+// историческая сигнатура).
+func collectExport(a *app, run *store.Run, minReviews int, minRating float64) (export.Input, []store.Lead, error) {
 	leads, err := a.st.LeadsByRun(run.ID)
 	if err != nil {
 		return export.Input{}, nil, fmt.Errorf("leads run %d: %w", run.ID, err)
@@ -205,7 +209,7 @@ func collectExport(a *app, run *store.Run) (export.Input, []store.Lead, error) {
 	}
 	return export.Input{
 		Run:    *run,
-		Limits: export.Limits{MinReviews: a.cfg.Filters.MinReviews, MinRating: a.cfg.Filters.MinRating},
+		Limits: export.Limits{MinReviews: minReviews, MinRating: minRating},
 		Leads:  leads, Errors: errs, Ambiguous: amb, Orgs: orgs,
 		PendingJobs: pending, FailedJobs: failed,
 	}, leads, nil
@@ -285,7 +289,7 @@ func (p *pipeline) runCommand(ctx context.Context) int {
 	if err != nil || !ok {
 		return failRun(fmt.Errorf("прогон %d: %w", runID, err))
 	}
-	input, leads, err := collectExport(a, run)
+	input, leads, err := collectExport(a, run, p.minReviews, p.minRating)
 	if err != nil {
 		return failRun(err)
 	}

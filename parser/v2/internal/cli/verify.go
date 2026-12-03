@@ -15,7 +15,6 @@ import (
 	"evanora/parser/v2/internal/normalize"
 	"evanora/parser/v2/internal/solvency"
 	"evanora/parser/v2/internal/store"
-	"evanora/parser/v2/internal/threshold"
 	"evanora/parser/v2/internal/verify"
 )
 
@@ -93,13 +92,16 @@ func leadPhones(phone string) []string {
 	return strings.Split(phone, ", ")
 }
 
-// runVerifyPhase — verify-фаза (§11a): лиды прогона, проходящие порог
-// (threshold с порогами пайплайна) → siteLeads (без своего сайта:
-// site_yandex=0 && site_2gis=0) и socialLeads (непустые socials), оба в
-// порядке id ASC (LeadsByRun). RunSiteChecks строго до RunSocials на
-// одном Runner (общий бюджет); результаты RunSocials → UpdateLeadSocials
-// по индексам (results[i] ↔ socialLeads[i]). Отмена ctx — ошибка фазы;
-// вердикты незавершённых проверок не кэшируются (контракт Ф4 в Runner).
+// runVerifyPhase — verify-фаза (§11a): лиды прогона → siteLeads (без
+// своего сайта: site_yandex=0 && site_2gis=0) и socialLeads (непустые
+// socials), оба в порядке id ASC (LeadsByRun). Порог R5 применён в точке
+// (б) (buildLeads создаёт только passing-лидов; ниже порога в текущий
+// run_id не попадают) — §11a «passing-лидов» здесь по построению, повторная
+// проверка threshold НЕ нужна (R5 ровно две точки). RunSiteChecks строго
+// до RunSocials на одном Runner (общий бюджет); результаты RunSocials →
+// UpdateLeadSocials по индексам (results[i] ↔ socialLeads[i]). Отмена
+// ctx — ошибка фазы; вердикты незавершённых проверок не кэшируются
+// (контракт Ф4 в Runner).
 func (p *pipeline) runVerifyPhase(ctx context.Context, runID int64) (verify.SiteStats, verify.SocialStats, error) {
 	var siteStats verify.SiteStats
 	var socialStats verify.SocialStats
@@ -110,9 +112,6 @@ func (p *pipeline) runVerifyPhase(ctx context.Context, runID int64) (verify.Site
 	}
 	var siteLeads, socialLeads []verify.LeadRef
 	for _, l := range leads {
-		if !threshold.Pass(l.Reviews, l.Rating, p.minReviews, p.minRating) {
-			continue
-		}
 		if !l.SiteYandex && !l.Site2gis {
 			siteLeads = append(siteLeads, verify.LeadRef{
 				ID: l.ID, Name: l.Name, Phones: leadPhones(l.Phone),

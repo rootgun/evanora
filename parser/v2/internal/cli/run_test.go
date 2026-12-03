@@ -207,6 +207,12 @@ func TestCmdRunFetchError(t *testing.T) {
 		t.Errorf("run = %+v, хочу finished с error (failed-джобы)", run)
 	}
 	checkExportFiles(t, exportDir)
+	// Minor-фикс ревью: summary считает failed-джобы (мутация «не считать
+	// failed» ловится).
+	sum := readRunSummary(t, exportDir)
+	if sum.Stats["failed_jobs"] != 1 {
+		t.Errorf("stats.failed_jobs = %d, хочу 1", sum.Stats["failed_jobs"])
+	}
 }
 
 // TestCmdRunCancelDuringList — отмена ctx в list-фазе: стаб отменяет ctx
