@@ -228,12 +228,13 @@ func cmdRun(a *app, opts *options, stderr io.Writer) int {
 }
 
 // runCommand — пайплайн §3: list → detail → match → лиды → verify →
-// solvency → FinishRun → WriteAll (13 файлов §7; решение диспетчера:
-// FinishRun до экспорта — summary эталонного вида, §7). ЛЮБАЯ ошибка
-// фазы (в т.ч. отмена ctx): FailJob/AddError текущего джоба уже сделаны
-// фазами — прогон закрывается FinishRun(errText), exit 1, экспорт не
-// пишется. Штатный проход с failed-джобами: экспорт написан, runs.error
-// перезаписан, exit 1. Успех: exit 0.
+// solvency → FinishRun → WriteAll (13 файлов §7). FinishRun — ОДИН вызов
+// с итоговым текстом (failed-джобы определяются до него): summary
+// собирается из перечитанного Run и согласован с runs (finished_at/error).
+// ЛЮБАЯ ошибка фазы (в т.ч. отмена ctx): FailJob/AddError текущего джоба
+// уже сделаны фазами — прогон закрывается FinishRun(errText), exit 1,
+// экспорт не пишется. Штатный проход с failed-джобами: экспорт написан
+// из прогона с runs.error, exit 1. Успех: exit 0.
 func (p *pipeline) runCommand(ctx context.Context) int {
 	a := p.a
 	runID, err := a.st.CreateRun(a.cfg.City)
@@ -276,18 +277,32 @@ func (p *pipeline) runCommand(ctx context.Context) int {
 		return failRun(fmt.Errorf("solvency: %w", err))
 	}
 
-	// FinishRun ДО WriteAll (решение диспетчера: план Task 5 ошибочен
-	// против спеки §7/эталона — summary.json эталонного прогона имеет
-	// status finished и finished_at НЕ null). Прогон закрывается, Run
-	// перечитывается из БД — collectExport собирает summary эталонного
-	// вида. При ошибке/отмене — failRun (FinishRun с errText) и БЕЗ
-	// WriteAll (summary не создаётся).
-	if err := a.st.FinishRun(runID, ""); err != nil {
+	// FinishRun ДО WriteAll — ОДИН вызов с ИТОГОВЫМ текстом (решение
+	// финального ревью: раньше было два — "" до WriteAll и перезапись
+	// при failed-джобах, и summary, собранный из перечитанного Run,
+	// расходился с runs по finished_at/error). failed-джобы определяются
+	// до FinishRun; Run перечитывается из БД — collectExport собирает
+	// summary, согласованный с runs (status finished, finished_at,
+	// error). При ошибке/отмене фаз — failRun (FinishRun с errText) и
+	// БЕЗ WriteAll (summary не создаётся).
+	failed, err := a.st.CountJobs(runID, store.StateFailed)
+	if err != nil {
+		return failRun(fmt.Errorf("count failed jobs: %w", err))
+	}
+	errText := ""
+	if failed > 0 {
+		errText = fmt.Sprintf("завершено с ошибками: %d джобов failed", failed)
+		fmt.Fprintf(p.stderr, "run: %s\n", errText)
+	}
+	if err := a.st.FinishRun(runID, errText); err != nil {
 		return failRun(fmt.Errorf("finish: %w", err))
 	}
 	run, ok, err := a.st.Run(runID)
-	if err != nil || !ok {
+	if err != nil {
 		return failRun(fmt.Errorf("прогон %d: %w", runID, err))
+	}
+	if !ok {
+		return failRun(fmt.Errorf("прогон %d не найден", runID))
 	}
 	input, leads, err := collectExport(a, run, p.minReviews, p.minRating)
 	if err != nil {
@@ -296,20 +311,9 @@ func (p *pipeline) runCommand(ctx context.Context) int {
 	if _, err := export.WriteAll(a.cfg.Storage.ExportDir, input); err != nil {
 		return failRun(fmt.Errorf("export: %w", err))
 	}
-
-	// failed-джобы — прогон завершён с ошибками: runs.error перезаписан
-	// (summary уже написан; детали — в errors.csv/джобах), exit 1.
-	failed, err := a.st.CountJobs(runID, store.StateFailed)
-	if err != nil {
-		return failRun(fmt.Errorf("count failed jobs: %w", err))
-	}
+	// failed-джобы — прогон завершён с ошибками: exit 1 (runs.error и
+	// summary с ним согласованы; детали — в errors.csv/джобах).
 	if failed > 0 {
-		msg := fmt.Sprintf("завершено с ошибками: %d джобов failed", failed)
-		fmt.Fprintf(p.stderr, "run: %s\n", msg)
-		if err := a.st.FinishRun(runID, msg); err != nil {
-			fmt.Fprintf(p.stderr, "run: finish: %v\n", err)
-			return exitFail
-		}
 		return exitFail
 	}
 
