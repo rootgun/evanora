@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"evanora/parser/v2/internal/store"
+	"evanora/parser/v2/internal/threshold"
 	"evanora/parser/v2/internal/verify"
 )
 
@@ -120,7 +121,7 @@ func cmdStatus(a *app, opts *options, stdout, stderr io.Writer) int {
 	// tier_* — passing по tier).
 	minReviews, minRating := a.cfg.Filters.MinReviews, a.cfg.Filters.MinRating
 	for _, l := range leads {
-		if !thresholdPass(l, minReviews, minRating) {
+		if !threshold.Pass(l.Reviews, l.Rating, minReviews, minRating) {
 			continue
 		}
 		out.Stats.Leads++
@@ -168,12 +169,6 @@ func cmdStatus(a *app, opts *options, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// thresholdPass — порог R5 на лидах статуса (ruling: единственная точка
-// проверки — threshold.Pass, как в экспорте Ф5).
-func thresholdPass(l store.Lead, minReviews int, minRating float64) bool {
-	return l.Reviews >= minReviews && l.Rating >= minRating
-}
-
 // skippedSiteChecks — skipped (post-фактум, ruling плана Ф6/Review Focus
 // №5): passing-лиды прогона БЕЗ своего сайта (site_yandex==0 &&
 // site_2gis==0), чей ключ verify.Key(verify.Query(name, phones))
@@ -183,7 +178,7 @@ func skippedSiteChecks(a *app, leads []store.Lead) (int, error) {
 	minReviews, minRating := a.cfg.Filters.MinReviews, a.cfg.Filters.MinRating
 	skipped := 0
 	for _, l := range leads {
-		if !thresholdPass(l, minReviews, minRating) {
+		if !threshold.Pass(l.Reviews, l.Rating, minReviews, minRating) {
 			continue
 		}
 		if l.SiteYandex || l.Site2gis {

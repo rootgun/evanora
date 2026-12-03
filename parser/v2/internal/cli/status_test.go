@@ -6,6 +6,7 @@ package cli
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -69,6 +70,29 @@ func extractStatsRaw(t *testing.T, raw string) string {
 	return ""
 }
 
+// jsonMemberRaw — сырые значения членов объекта: ключ → Raw JSON
+// (для вложенных site_checks/social_checks без повторного разбора).
+func jsonMemberRaw(t *testing.T, raw string) map[string]string {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		t.Fatalf("JSON не объект: %v %v", tok, err)
+	}
+	out := map[string]string{}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			t.Fatalf("token: %v", err)
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("decode %q: %v", k, err)
+		}
+		out[k.(string)] = string(v)
+	}
+	return out
+}
+
 // checkNumbers сверяет числовые значения map с ожиданиями.
 func checkNumbers(t *testing.T, got, want map[string]float64) {
 	t.Helper()
@@ -109,11 +133,14 @@ func flattenStats(t *testing.T, raw string) map[string]float64 {
 	return out
 }
 
-// seedStatusFixture наполняет temp-БД под status-тест (числа — из брифа):
-// прогон running; лида passing Tier A с телефоном и сайтом; single
-// passing без телефона и без сайта (кандидат в skipped); лида ниже
-// порога; джобы pending=2/failed=1; кэш: site found+inconclusive,
-// social alive. Возвращает store и id прогона.
+// seedStatusFixture наполняет temp-БД под status-тест (числа — из брифа
+// плюс положительный skipped-кейс ревью I2): прогон running; лида passing
+// Tier A с телефоном и сайтом; single passing без телефона и без сайта —
+// его реальный verify-ключ отсутствует в кэше → skipped=1; лида passing
+// без сайта, чей РЕАЛЬНЫЙ verify-ключ есть в кэше (found) → skipped=0;
+// лида ниже порога; джобы pending=2/failed=1; кэш: found=1 (реальный
+// ключ «Проверен») + inconclusive=1 (чужой ключ), social alive=1.
+// Возвращает store и id прогока.
 func seedStatusFixture(t *testing.T, dbPath string) (*store.Store, int64) {
 	t.Helper()
 	s, err := store.Open(dbPath)
@@ -133,6 +160,10 @@ func seedStatusFixture(t *testing.T, dbPath string) (*store.Store, int64) {
 			Tier: "A", Fingerprint: "fp-a"},
 		{RunID: runID, Kind: "single", Name: "Соло",
 			Rating: 4.0, Reviews: 10, HasPhone: false, Fingerprint: "fp-s"},
+		// Положительный skipped-кейс (ревью I2): без сайта, но реальный
+		// verify-ключ есть в кэше (ниже, статус found) → НЕ skipped.
+		{RunID: runID, Kind: "pair", Name: "Проверен", Phone: "78432911022",
+			Rating: 4.2, Reviews: 15, HasPhone: true, Fingerprint: "fp-c"},
 		{RunID: runID, Kind: "single", Name: "Мелочь",
 			Rating: 4.9, Reviews: 0, Fingerprint: "fp-low"}, // ниже порога (0 < 1)
 	}
@@ -159,9 +190,13 @@ func seedStatusFixture(t *testing.T, dbPath string) (*store.Store, int64) {
 	}
 
 	now := time.Now()
-	if err := s.PutSiteCheck(store.SiteCheck{Key: "k1", Query: "q1", Status: "found", CheckedAt: now}); err != nil {
-		t.Fatalf("PutSiteCheck k1: %v", err)
+	// РЕАЛЬНЫЙ ключ «Проверен» (ревью I2): phones = split(l.Phone, ", ")
+	// — формула skippedSiteChecks; кэш для него found → не skipped.
+	keyChecked := verify.Key(verify.Query("Проверен", []string{"78432911022"}))
+	if err := s.PutSiteCheck(store.SiteCheck{Key: keyChecked, Query: "Проверен +7 843 291-10-22", Status: "found", CheckedAt: now}); err != nil {
+		t.Fatalf("PutSiteCheck checked: %v", err)
 	}
+	// Чужой ключ в кэше (не совпадает ни с одним лидом) — inconclusive.
 	if err := s.PutSiteCheck(store.SiteCheck{Key: "k2", Query: "q2", Status: "inconclusive", CheckedAt: now}); err != nil {
 		t.Fatalf("PutSiteCheck k2: %v", err)
 	}
@@ -174,7 +209,7 @@ func seedStatusFixture(t *testing.T, dbPath string) (*store.Store, int64) {
 // TestStatusRunningJSON — статус идущего прогона: код 0, stderr пуст,
 // top-level ключи ровно city/status/started_at/finished_at/stats в
 // порядке §11, finished_at = null, счётчики по формулам, порядок
-// stats — §11.
+// stats (и вложенных site_checks/social_checks) — §11.
 func TestStatusRunningJSON(t *testing.T) {
 	configPath, dbPath, _ := writeFixtures(t)
 	s, _ := seedStatusFixture(t, dbPath)
@@ -228,25 +263,50 @@ func TestStatusRunningJSON(t *testing.T) {
 		}
 	}
 
-	// Числовые счётчики (формулы брифа): leads=2 passing, incomplete=1,
-	// single=1, tier_a=1, tier_b/tier_c=0, sent_tg=0, pending=2, failed=1;
-	// site_checks {found:1, not_found:0, inconclusive:1, skipped:1} —
-	// skipped: single без сайта, чей ключ verify.Key(Query("Соло"))
-	// отсутствует в кэше; social_checks {alive:1, dead:0, unchecked:0}.
+	// Числовые счётчики (формулы брифа + кейс ревью I2): leads=3 passing
+	// (Шоколад, Соло, Проверен), incomplete=1 (Соло), single=1 (Соло),
+	// tier_a=1, tier_b/tier_c=0, sent_tg=0, pending=2, failed=1;
+	// site_checks {found:1, not_found:0, inconclusive:1, skipped:1}:
+	// skipped=1 — только Соло (ключа нет в кэше); «Проверен» имеет
+	// РЕАЛЬНЫЙ ключ в кэше → не посчитан; social_checks {alive:1,
+	// dead:0, unchecked:0}.
 	flat := flattenStats(t, statsRaw)
 	checkNumbers(t, flat, map[string]float64{
 		"orgs": 0, "orgs_yandex": 0, "orgs_2gis": 0, "details": 0,
-		"leads": 2, "incomplete": 1, "single": 1, "tier_a": 1,
+		"leads": 3, "incomplete": 1, "single": 1, "tier_a": 1,
 		"tier_b": 0, "tier_c": 0, "sent_tg": 0, "pending_jobs": 2, "failed_jobs": 1,
 		"site_checks.found": 1, "site_checks.not_found": 0,
 		"site_checks.inconclusive": 1, "site_checks.skipped": 1,
 		"social_checks.alive": 1, "social_checks.dead": 0, "social_checks.unchecked": 0,
 	})
-	key := verify.Key(verify.Query("Соло", nil))
-	if _, ok, err := s.SiteCheck(key); err != nil {
+
+	// Порядок ключей ВНУТРИ site_checks/social_checks — §11 (ревью M3).
+	members := jsonMemberRaw(t, statsRaw)
+	checkNumbers(t, flattenStats(t, members["site_checks"]),
+		map[string]float64{"found": 1, "not_found": 0, "inconclusive": 1, "skipped": 1})
+	if got := jsonKeysTopLevel(t, members["site_checks"]); !slices.Equal(got, []string{"found", "not_found", "inconclusive", "skipped"}) {
+		t.Errorf("порядок site_checks = %v, хочу [found not_found inconclusive skipped]", got)
+	}
+	checkNumbers(t, flattenStats(t, members["social_checks"]),
+		map[string]float64{"alive": 1, "dead": 0, "unchecked": 0})
+	if got := jsonKeysTopLevel(t, members["social_checks"]); !slices.Equal(got, []string{"alive", "dead", "unchecked"}) {
+		t.Errorf("порядок social_checks = %v, хочу [alive dead unchecked]", got)
+	}
+
+	// skipped-формула на реальных ключах (ревью I2): ключ «Соло» (без
+	// телефона) отсутствует в кэше; ключ «Проверен» — присутствует
+	// (положительный кейс: регрессия «все считаются skipped» упадёт).
+	keySolo := verify.Key(verify.Query("Соло", nil))
+	if _, ok, err := s.SiteCheck(keySolo); err != nil {
 		t.Fatalf("SiteCheck skipped-ключа: %v", err)
 	} else if ok {
-		t.Errorf("skipped-лид: ключ %q найден в кэше, а формула считает его отсутствующим", key)
+		t.Errorf("skipped-лид: ключ %q найден в кэше, а формула считает его отсутствующим", keySolo)
+	}
+	keyChecked := verify.Key(verify.Query("Проверен", []string{"78432911022"}))
+	if _, ok, err := s.SiteCheck(keyChecked); err != nil {
+		t.Fatalf("SiteCheck проверенного ключа: %v", err)
+	} else if !ok {
+		t.Errorf("ключ «Проверен» %q не в кэше — положительный кейс не задан", keyChecked)
 	}
 }
 
