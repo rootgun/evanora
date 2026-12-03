@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 
+	"evanora/parser/v2/internal/match"
 	"evanora/parser/v2/internal/normalize"
 	"evanora/parser/v2/internal/store"
 )
@@ -273,6 +274,57 @@ func TestBuildLeads(t *testing.T) {
 	}
 	if len(leads2) != 4 {
 		t.Errorf("лидов после повтора = %d, хочу 4 (UNIQUE(fingerprint))", len(leads2))
+	}
+}
+
+// TestRunMatchPhaseWideCoords — фикс-раунд ревью Ф6: при coord_meters >
+// match.NearMeters (500) coords-ветка префильтра принимает дистанции до
+// coord_meters — иначе Score (coords+name) срабатывает на 500..coord_meters,
+// а префильтр пару отбрасывает и both-лид теряется. Пара: телефонов нет,
+// координаты ~700 м (в окне (500, 1000]), имена равны (Similarity 1 ≥ 0.8).
+func TestRunMatchPhaseWideCoords(t *testing.T) {
+	a, p := newTestPipeline(t)
+	// Конфиг-фикстура T2 имеет coord_meters=40 — переопределяем per-case.
+	a.cfg.Matching.CoordMeters = 1000
+	runID, err := a.st.CreateRun("Тест")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	orgs := []store.Org{
+		{RunID: runID, Source: sourceYandex, SourceID: "yW", Name: "Кофе Хаус",
+			NameNorm: "кофе хаус", Lat: 55.87, Lon: 49.10, DetailsFetched: true},
+		{RunID: runID, Source: source2gis, SourceID: "tW", Name: "Кофе Хаус",
+			NameNorm: "кофе хаус", Lat: 55.8763, Lon: 49.10, DetailsFetched: true},
+	}
+	for _, o := range orgs {
+		if err := a.st.UpsertOrg(o); err != nil {
+			t.Fatalf("UpsertOrg %s: %v", o.SourceID, err)
+		}
+	}
+
+	// Пин фиксатуры: дистанция строго в окне (500, 1000] — иначе кейс
+	// вырождается (≤500 проходил бы и старый префильтр, >1000 не прошёл
+	// бы Score).
+	dist := normalize.DistanceMeters(55.87, 49.10, 55.8763, 49.10)
+	if dist <= match.NearMeters || dist > 1000 {
+		t.Fatalf("дистанция фикстуры = %.1f м, хочу (500, 1000]", dist)
+	}
+
+	if err := p.runMatchPhase(runID); err != nil {
+		t.Fatalf("runMatchPhase: %v", err)
+	}
+	rows, err := a.st.MatchesByRun(runID)
+	if err != nil {
+		t.Fatalf("MatchesByRun: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("matches = %d строк, хочу 1 (пара на 700 м при coord_meters=1000); rows=%+v",
+			len(rows), rows)
+	}
+	if rows[0].Method != match.MethodCoordsName || rows[0].Status != match.StatusMatched ||
+		rows[0].Confidence != match.ConfCoordsName {
+		t.Errorf("метод/статус/уверенность = %s/%s/%v, хочу coords+name/matched/0.93",
+			rows[0].Method, rows[0].Status, rows[0].Confidence)
 	}
 }
 

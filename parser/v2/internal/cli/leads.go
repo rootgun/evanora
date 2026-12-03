@@ -38,17 +38,21 @@ type matchKey struct {
 
 // matchCandidate — дешёвый префильтр пары ДО Score (надмножество всех
 // веток Score): пересечение множеств нормализованных телефонов ИЛИ
-// (валидные координаты обеих И дистанция ≤ match.NearMeters) ИЛИ
-// равенство нормализованных адресов (непустых — Score требует
-// addressOf(a) != "").
-func matchCandidate(a, b matchKey) bool {
+// (валидные координаты обеих И дистанция ≤ coordMeters) ИЛИ равенство
+// нормализованных адресов (непустых — Score требует addressOf(a) != "").
+// coordMeters — порог coords-ветки = max(match.NearMeters,
+// cfg.Matching.CoordMeters): при coord_meters > 500 Score срабатывает
+// на дистанции 500..coord_meters (coords+name/coords+weakname) —
+// префильтр с одним NearMeters отбросил бы такую пару, и both-лид
+// потерялся бы (фикс-раунд ревью Ф6).
+func matchCandidate(a, b matchKey, coordMeters float64) bool {
 	for ph := range a.phones {
 		if _, ok := b.phones[ph]; ok {
 			return true
 		}
 	}
 	if a.coordsOK && b.coordsOK &&
-		normalize.DistanceMeters(a.lat, a.lon, b.lat, b.lon) <= match.NearMeters {
+		normalize.DistanceMeters(a.lat, a.lon, b.lat, b.lon) <= coordMeters {
 		return true
 	}
 	return a.addr != "" && a.addr == b.addr
@@ -66,6 +70,12 @@ func (p *pipeline) runMatchPhase(runID int64) error {
 	}
 	keys := make(map[int64]matchKey, len(orgs))
 	var ys, ts []store.Org
+	// Порог coords-ветки префильтра — надмножество обеих координатных
+	// веток Score: max(NearMeters, coord_meters) (см. matchCandidate).
+	coordMax := match.NearMeters
+	if cm := float64(p.a.cfg.Matching.CoordMeters); cm > coordMax {
+		coordMax = cm
+	}
 	for _, o := range orgs {
 		if !o.DetailsFetched {
 			continue
@@ -92,7 +102,7 @@ func (p *pipeline) runMatchPhase(runID int64) error {
 		ky := keys[y.ID]
 		for _, t := range ts {
 			kt := keys[t.ID]
-			if !matchCandidate(ky, kt) {
+			if !matchCandidate(ky, kt, coordMax) {
 				continue
 			}
 			res := match.Score(y, t, p.a.cfg.Matching.CoordMeters, p.a.cfg.Matching.NameThreshold)
