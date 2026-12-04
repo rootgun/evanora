@@ -302,6 +302,64 @@ func TestLoadValidationErrors(t *testing.T) {
 // TestLoadValidationWarnings — M12: пустые niches/districts и пустые списки
 // domains — ПРЕДУПРЕЖДЕНИЯ, а не ошибки (работа возможна, функциональность
 // деградирует); каждый список — отдельное предупреждение.
+// TestDistrictFilterConfig — фильтр района по координатам (решение
+// 2026-12-04): секция разбирается, DistrictFilter даёт центр/радиус и
+// признак «включён»; по умолчанию выключен; невалидные комбинации —
+// ошибки fail-fast (радиус без центра, отрицательный радиус, центр вне
+// диапазонов координат — даже при выключенном фильтре).
+func TestDistrictFilterConfig(t *testing.T) {
+	// Валидный: центр + радиус — фильтр включён, значения на месте.
+	on := strings.Replace(validConfigBody,
+		"filters:",
+		"district_center:\n  lat: 55.7887\n  lon: 49.1231\ndistrict_radius_km: 5\nfilters:", 1)
+	cfg, _, err := Load(writeConfig(t, on))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	lat, lon, radiusKm, ok := cfg.DistrictFilter()
+	if !ok {
+		t.Error("фильтр с центром и radius_km=5 должен быть включён")
+	}
+	if lat != 55.7887 || lon != 49.1231 || radiusKm != 5 {
+		t.Errorf("DistrictFilter = %v/%v/%v, хочу 55.7887/49.1231/5", lat, lon, radiusKm)
+	}
+
+	// По умолчанию (секций нет) — выключен.
+	off, _, err := Load(writeConfig(t, validConfigBody))
+	if err != nil {
+		t.Fatalf("Load (без секций): %v", err)
+	}
+	if _, _, radiusKm, ok := off.DistrictFilter(); ok || radiusKm != 0 {
+		t.Errorf("DistrictFilter без секций = ok=%v radius=%v, хочу выключено", ok, radiusKm)
+	}
+
+	errs := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{"радиус без центра", "district_radius_km: 5", "config: district_center:"},
+		{"отрицательный радиус", "district_radius_km: -1", "config: district_radius_km:"},
+		{"широта вне диапазона",
+			"district_center:\n  lat: 95\n  lon: 49.1\ndistrict_radius_km: 5", "config: district_center.lat:"},
+		{"долгота вне диапазона",
+			"district_center:\n  lat: 55.7\n  lon: 200\ndistrict_radius_km: 5", "config: district_center.lon:"},
+		{"широта вне диапазона при выключенном фильтре",
+			"district_center:\n  lat: 95\n  lon: 49.1", "config: district_center.lat:"},
+	}
+	for _, tc := range errs {
+		body := strings.Replace(validConfigBody, "filters:", tc.body+"\nfilters:", 1)
+		_, _, err := Load(writeConfig(t, body))
+		if err == nil {
+			t.Errorf("%s: Load должен ошибиться", tc.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantMsg) {
+			t.Errorf("%s: ошибка = %v, хочу префикс %q", tc.name, err, tc.wantMsg)
+		}
+	}
+}
+
 func TestLoadValidationWarnings(t *testing.T) {
 	tests := []struct {
 		name    string

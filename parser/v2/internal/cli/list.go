@@ -73,7 +73,7 @@ type listSnippet struct {
 // каждый item: recordRubric, порог (а) (detail-джобы ставятся пачкой
 // после страницы) и UpsertOrg сниппет-полей.
 func (p *pipeline) processListJob(ctx context.Context, fetchPage pageFetcher, runID int64, job store.Job) error {
-	url, err := p.listURL(job)
+	url, query, err := p.listURL(job)
 	if err != nil {
 		return err
 	}
@@ -95,6 +95,15 @@ func (p *pipeline) processListJob(ctx context.Context, fetchPage pageFetcher, ru
 		}
 		var detailRefs []string
 		for _, sn := range snippets {
+			// Фильтр района по координатам (district.go): районный запрос
+			// (query != "") и сниппет за радиусом → отбраковка: строка в
+			// rejected.csv, без recordRubric/UpsertOrg и без detail-джоба.
+			if rej := p.districtReject(job, query, sn); rej != nil {
+				if err := p.writeRejectedRow(*rej); err != nil {
+					return fmt.Errorf("rejected.csv %s/%s: %w", job.Source, sn.sourceID, err)
+				}
+				continue
+			}
 			p.recordRubric(job.Source, sn.sourceID, payload.Rubric)
 			if threshold.Pass(sn.reviews, sn.rating, p.minReviews, p.minRating) {
 				detailRefs = append(detailRefs, sn.sourceID)
@@ -122,26 +131,31 @@ func (p *pipeline) processListJob(ctx context.Context, fetchPage pageFetcher, ru
 	return fetchPage(ctx, url, handle)
 }
 
-// listURL собирает URL страницы списка из ref джоба (R6). Неизвестный
-// источник и плохой ref — ошибка джоба (не фазы).
-func (p *pipeline) listURL(job store.Job) (string, error) {
-	rubric, query, page, err := parseListRef(job.Ref)
+// listURL собирает URL страницы списка из ref джоба (R6) и возвращает
+// query ref'а (после "@"; пуст у базовых и 2ГИС-джобов — потребители
+// фильтра района). Неизвестный источник и плохой ref — ошибка джоба
+// (не фазы).
+func (p *pipeline) listURL(job store.Job) (url, refQuery string, err error) {
+	rubric, refQuery, page, err := parseListRef(job.Ref)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	switch job.Source {
 	case sourceYandex:
 		// Базовые джобы (ref без @) ищут по самой рубрике: RECON §4 —
 		// до прогона 9 district-джобов нет, orgs собирались базовыми,
 		// пустой query дал бы 0 организаций; районные — query из ref.
-		if query == "" {
-			query = rubric
+		// Наружу — query ref'а (пустой у базовых): районность запроса
+		// определяет фильтр района (district.go), а не эффективный query.
+		effective := refQuery
+		if effective == "" {
+			effective = rubric
 		}
-		return yandex.ListURL(p.a.cfg.YandexRegion, p.a.cfg.CitySlug, query, page), nil
+		return yandex.ListURL(p.a.cfg.YandexRegion, p.a.cfg.CitySlug, effective, page), refQuery, nil
 	case source2gis:
-		return twogis.ListURL(p.a.cfg.CitySlug, rubric, page), nil
+		return twogis.ListURL(p.a.cfg.CitySlug, rubric, page), "", nil
 	}
-	return "", fmt.Errorf("неизвестный источник: %s", job.Source)
+	return "", "", fmt.Errorf("неизвестный источник: %s", job.Source)
 }
 
 // parseListRef разбирает ref list-джоба: "rubric[@query]#page" (формат

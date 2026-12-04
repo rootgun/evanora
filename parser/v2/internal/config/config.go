@@ -24,8 +24,18 @@ type Config struct {
 	UserAgent    string
 	ScorePath    string
 	Districts    []string
-	Niches       map[string][]string // ниша → рубрики
-	Sources      struct {
+	// Фильтр района по координатам (решение человека 2026-12-04, живой
+	// факт Ф7: 3/15 сниппетов Вахитовского — подмес соседних районов
+	// Яндекса). При районном запросе сниппеты с координатами дальше
+	// DistrictRadiusKm от DistrictCenter отбрасываются (см.
+	// cli/district.go). Выключен: radius_km <= 0 или центр не задан.
+	DistrictCenter struct {
+		Lat float64
+		Lon float64
+	}
+	DistrictRadiusKm float64
+	Niches           map[string][]string // ниша → рубрики
+	Sources          struct {
 		Yandex bool
 		Twogis bool
 	}
@@ -73,7 +83,14 @@ type rawConfig struct {
 	UserAgent    string   `yaml:"user_agent"`
 	ScorePath    string   `yaml:"score_path"`
 	Districts    []string `yaml:"districts"`
-	Niches       []struct {
+	// Фильтр района по координатам: центр — {lat, lon}, радиус в км.
+	// Указатели: отсутствующий ключ ≠ нулевое значение.
+	DistrictCenter *struct {
+		Lat float64 `yaml:"lat"`
+		Lon float64 `yaml:"lon"`
+	} `yaml:"district_center"`
+	DistrictRadiusKm *float64 `yaml:"district_radius_km"`
+	Niches           []struct {
 		Name    string   `yaml:"name"`
 		Rubrics []string `yaml:"rubrics"`
 	} `yaml:"niches"`
@@ -159,6 +176,13 @@ func Load(path string) (*Config, []string, error) {
 		Districts: raw.Districts,
 		Niches:    make(map[string][]string, len(raw.Niches)),
 	}
+	if raw.DistrictCenter != nil {
+		cfg.DistrictCenter.Lat = raw.DistrictCenter.Lat
+		cfg.DistrictCenter.Lon = raw.DistrictCenter.Lon
+	}
+	if raw.DistrictRadiusKm != nil {
+		cfg.DistrictRadiusKm = *raw.DistrictRadiusKm
+	}
 	for _, n := range raw.Niches {
 		cfg.Niches[n.Name] = n.Rubrics
 	}
@@ -231,6 +255,24 @@ func (c *Config) validate() error {
 	if c.Filters.MaxPages < 1 {
 		return fail("filters.max_pages", "значение должно быть не меньше 1")
 	}
+	// Фильтр района: отрицательный радиус невозможен; радиус > 0 требует
+	// заданный центр; заданный центр проверяется на диапазоны координат
+	// даже при выключенном фильтре — опечатка не должна всплыть при
+	// включении. Форма !(lo <= x && x <= hi) отсекает и NaN.
+	if c.DistrictRadiusKm < 0 {
+		return fail("district_radius_km", "значение не может быть отрицательным")
+	}
+	if c.DistrictRadiusKm > 0 && c.DistrictCenter.Lat == 0 && c.DistrictCenter.Lon == 0 {
+		return fail("district_center", "district_radius_km > 0 требует координат district_center")
+	}
+	if c.DistrictCenter.Lat != 0 || c.DistrictCenter.Lon != 0 {
+		if !(c.DistrictCenter.Lat >= -90 && c.DistrictCenter.Lat <= 90) {
+			return fail("district_center.lat", "широта должна быть в диапазоне [-90, 90]")
+		}
+		if !(c.DistrictCenter.Lon >= -180 && c.DistrictCenter.Lon <= 180) {
+			return fail("district_center.lon", "долгота должна быть в диапазоне [-180, 180]")
+		}
+	}
 	if c.Rate.TimeoutMS <= 0 {
 		return fail("rate.timeout_ms", "значение должно быть больше 0")
 	}
@@ -299,6 +341,15 @@ func (r *rawConfig) warnings() []string {
 	add(r.Quality.TelegramLimit != nil, "quality.telegram_limit: не переносится в v2 (Telegram отсутствует)")
 	add(r.Quality.MaxSharedPhone != nil, "quality.max_shared_phone: не переносится в v2 (Telegram отсутствует)")
 	return w
+}
+
+// DistrictFilter — параметры фильтра района по координатам: центр
+// (lat/lon), радиус в км и признак «включён» (радиус > 0 и центр не
+// (0,0) — нулевые координаты означают «не задан», семантика M6).
+func (c *Config) DistrictFilter() (lat, lon, radiusKm float64, ok bool) {
+	lat, lon, radiusKm = c.DistrictCenter.Lat, c.DistrictCenter.Lon, c.DistrictRadiusKm
+	ok = radiusKm > 0 && (lat != 0 || lon != 0)
+	return lat, lon, radiusKm, ok
 }
 
 // resolvePath разрешает путь p относительно каталога конфига base.

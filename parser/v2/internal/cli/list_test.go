@@ -8,7 +8,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -345,6 +348,128 @@ func TestRunListPhase(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "0 организаций") {
 		t.Errorf("сигнал «0 организаций» на страницах с организациями: %q", stderr.String())
+	}
+}
+
+// TestRunListPhaseDistrictFilter — фильтр района по координатам
+// (district.go): на РАЙОННОМ запросе (ref с "@") сниппет за радиусом
+// district_center/district_radius_km отбраковывается — без UpsertOrg,
+// без detail-джоба и без rubricRuns, строка в rejected.csv (причина с
+// расстоянием); на базовом запросе тот же сниппет сохранился бы, сниппет
+// без координат не отбраковывается, сниппет в радиусе проходит.
+func TestRunListPhaseDistrictFilter(t *testing.T) {
+	configPath, _, exportDir := writeFixtures(t)
+	// Включаем фильтр: центр = координаты yndx-1 (55.87, 49.10), радиус 1 км.
+	body, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("ReadFile config: %v", err)
+	}
+	body = append(body, []byte(
+		"\ndistrict_center:\n  lat: 55.87\n  lon: 49.10\ndistrict_radius_km: 1\n")...)
+	if err := os.WriteFile(configPath, body, 0o600); err != nil {
+		t.Fatalf("WriteFile config: %v", err)
+	}
+	a, err := openApp(configPath)
+	if err != nil {
+		t.Fatalf("openApp: %v", err)
+	}
+	t.Cleanup(func() { a.st.Close() })
+	p := newPipeline(a, &options{})
+
+	runID, err := a.st.CreateRun("Тест")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	if _, err := p.prepareListJobs(runID, &options{maxPages: 1}); err != nil {
+		t.Fatalf("prepareListJobs: %v", err)
+	}
+
+	// Районная страница: yndx-1 в радиусе (та же точка, что и в базовой)
+	// + yndx-far за радиусом (49.30/55.90 — порядка 13 км от центра).
+	const districtPage = `<html><body><ul>
+<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-1" data-coordinates="49.10,55.87">
+  <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
+  <div class="business-rating-badge-view__rating-text">4,8</div>
+  <div class="business-rating-with-text-view__count">59 отзывов</div>
+</div></li>
+<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-far" data-coordinates="49.30,55.90">
+  <div class="search-business-snippet-view__title">Барбершоп Далёкий</div>
+  <div class="business-rating-badge-view__rating-text">4,9</div>
+  <div class="business-rating-with-text-view__count">99 отзывов</div>
+</div></li>
+</ul></body></html>`
+	pages := map[string]string{
+		yandex.ListURL("43", "test", "кофе", 1):       yandexListPage,
+		yandex.ListURL("43", "test", "кофе Район", 1): districtPage,
+		twogis.ListURL("test", "кофе", 1):             twogisListPage,
+	}
+	if err := p.runListPhase(context.Background(), stubFetcher(pages), runID); err != nil {
+		t.Fatalf("runListPhase: %v", err)
+	}
+
+	// yndx-far отбракован: в orgs yndx-1 (базовый+районный), yndx-2
+	// (без координат — не отбраковка) и два 2ГИС-сниппета.
+	orgs, err := a.st.OrgsByRun(runID)
+	if err != nil {
+		t.Fatalf("OrgsByRun: %v", err)
+	}
+	if len(orgs) != 4 {
+		t.Fatalf("orgs = %d, хочу 4 (yndx-far отбракован)", len(orgs))
+	}
+	for _, o := range orgs {
+		if o.SourceID == "yndx-far" {
+			t.Error("yndx-far в orgs, хочу отбракованным")
+		}
+	}
+
+	// Detail-джобы: yndx-1 и 88000000000001; yndx-far джоба не получил.
+	pending, err := a.st.CountJobs(runID, store.StatePending)
+	if err != nil {
+		t.Fatalf("CountJobs: %v", err)
+	}
+	if pending != 2 {
+		t.Fatalf("pending detail-джобов = %d, хочу 2 (yndx-far без detail)", pending)
+	}
+	var detailRefs []string
+	for {
+		j, ok, err := a.st.ClaimNextJob(runID)
+		if err != nil {
+			t.Fatalf("ClaimNextJob: %v", err)
+		}
+		if !ok {
+			break
+		}
+		detailRefs = append(detailRefs, j.Ref)
+	}
+	if !reflect.DeepEqual(detailRefs, []string{"yndx-1", "88000000000001"}) {
+		t.Errorf("detailRefs = %q, хочу [yndx-1 88000000000001]", detailRefs)
+	}
+
+	// rubricRuns не заполнен отбракованным оргом.
+	if _, ok := p.rubricRuns["yandex/yndx-far"]; ok {
+		t.Error("rubricRuns[yandex/yndx-far] заполнен, хочу пусто (отбракован до recordRubric)")
+	}
+
+	// rejected.csv: шапка + одна строка yndx-far, причина с расстоянием.
+	data, err := os.ReadFile(filepath.Join(exportDir, "rejected.csv"))
+	if err != nil {
+		t.Fatalf("rejected.csv не записан: %v", err)
+	}
+	text := strings.TrimPrefix(string(data), "\uFEFF")
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("rejected.csv строк = %d, хочу 2 (шапка + yndx-far): %q", len(lines), text)
+	}
+	if lines[0] != "source;source_id;name;lat;lon;distance_km;reason" {
+		t.Errorf("шапка = %q", lines[0])
+	}
+	for _, want := range []string{"yandex;yndx-far", "Барбершоп Далёкий", "больше радиуса 1.0 км"} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("строка отбраковки %q не содержит %q", lines[1], want)
+		}
+	}
+	if dist, err := strconv.ParseFloat(strings.Split(lines[1], ";")[5], 64); err != nil || dist <= 1 {
+		t.Errorf("distance_km = %v err=%v, хочу > 1", dist, err)
 	}
 }
 
