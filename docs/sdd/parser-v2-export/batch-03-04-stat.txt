@@ -1,0 +1,6 @@
+ parser/v2/internal/export/json.go          | 226 +++++++++++++++++++++++
+ parser/v2/internal/export/json_test.go     | 267 +++++++++++++++++++++++++++
+ parser/v2/internal/export/summary.go       |  93 ++++++++++
+ parser/v2/internal/export/writeall.go      | 138 ++++++++++++++
+ parser/v2/internal/export/writeall_test.go | 277 +++++++++++++++++++++++++++++
+ 5 files changed, 1001 insertions(+)

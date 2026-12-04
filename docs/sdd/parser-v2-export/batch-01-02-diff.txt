@@ -1,0 +1,909 @@
+diff --git a/parser/v2/internal/export/csv.go b/parser/v2/internal/export/csv.go
+new file mode 100644
+index 0000000..3c87573
+--- /dev/null
++++ b/parser/v2/internal/export/csv.go
+@@ -0,0 +1,156 @@
++// CSV-писатели (Ф5, V2-SPEC §7, RECON §9): 7 лидовых CSV + errors/ambiguous.
++// Разделитель «;», кавычирование encoding/csv (минимальное), LF
++// (UseCRLF=false), UTF-8; BOM U+FEFF — только в errors.csv/ambiguous.csv.
++// Форматы: rating/score/value/solvency — %.1f, confidence — %.2f,
++// site_* — 0/1, categories/socials/bookings — join ", ".
++// Наборы лидов задаёт WriteAll (порог/тир — не здесь).
++package export
++
++import (
++	"encoding/csv"
++	"io"
++	"os"
++	"strconv"
++	"strings"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// bom — U+FEFF: Excel видит UTF-8 (RECON §9); по §7 пишется только в
++// errors.csv и ambiguous.csv.
++var bom = []byte{0xEF, 0xBB, 0xBF}
++
++// fmtF1 — формат float-колонок §7: strconv.FormatFloat(v, 'f', 1, 64).
++func fmtF1(v float64) string {
++	return strconv.FormatFloat(v, 'f', 1, 64)
++}
++
++// fmtF2 — формат confidence (§7): strconv.FormatFloat(v, 'f', 2, 64).
++func fmtF2(v float64) string {
++	return strconv.FormatFloat(v, 'f', 2, 64)
++}
++
++// b01 — bool в "1"/"0" (site_yandex/site_2gis, §7).
++func b01(b bool) string {
++	if b {
++		return "1"
++	}
++	return "0"
++}
++
++// timeOrNullStr — nil → "", иначе RFC3339 UTC (формат эталона, §5).
++// Локальный аналог timeOrNull из store — тот не экспортирован.
++func timeOrNullStr(t *time.Time) string {
++	if t == nil {
++		return ""
++	}
++	return t.UTC().Format(time.RFC3339)
++}
++
++// intOrNullStr — nil → "", иначе число. Локальный аналог intOrNull из
++// store — тот не экспортирован.
++func intOrNullStr(v *int) string {
++	if v == nil {
++		return ""
++	}
++	return strconv.Itoa(*v)
++}
++
++// newCSVWriter — csv.Writer поверх файла: разделитель «;», LF по
++// умолчанию (UseCRLF=false, §7), кавычирование минимальное.
++func newCSVWriter(w io.Writer) *csv.Writer {
++	cw := csv.NewWriter(w)
++	cw.Comma = ';'
++	return cw
++}
++
++// writeLeadsCSV пишет лидовый CSV: шапка CSVHeader (24 колонки: 22 v1 +
++// last_review_at, branch_count) и строка на лид (§7).
++func writeLeadsCSV(path string, leads []store.Lead) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++
++	w := newCSVWriter(f)
++	if err := w.Write(CSVHeader); err != nil {
++		return err
++	}
++	for _, l := range leads {
++		rec := []string{
++			l.Name, l.Niche, strings.Join(l.Categories, ", "), l.Address,
++			l.District, l.Phone, strings.Join(l.Socials, ", "),
++			strings.Join(l.Bookings, ", "), fmtF1(l.Rating),
++			strconv.Itoa(l.Reviews), l.Tier, l.Why, b01(l.SiteYandex),
++			b01(l.Site2gis), l.YandexURL, l.TwogisURL, fmtF2(l.Confidence),
++			fmtF1(l.Score), fmtF1(l.Value), l.Kind, fmtF1(l.Solvency),
++			l.SolvencyWhy, timeOrNullStr(l.LastReviewAt), intOrNullStr(l.BranchCount),
++		}
++		if err := w.Write(rec); err != nil {
++			return err
++		}
++	}
++	w.Flush()
++	return w.Error()
++}
++
++// writeErrorsCSV пишет errors.csv: BOM U+FEFF перед шапкой (RECON §9),
++// строка на ошибку, created_at — RFC3339 UTC (§7).
++func writeErrorsCSV(path string, rows []store.ErrorRow) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++
++	if _, err := f.Write(bom); err != nil {
++		return err
++	}
++	w := newCSVWriter(f)
++	if err := w.Write([]string{"stage", "source", "ref", "message", "created_at"}); err != nil {
++		return err
++	}
++	for _, r := range rows {
++		rec := []string{r.Stage, r.Source, r.Ref, r.Message, r.CreatedAt.UTC().Format(time.RFC3339)}
++		if err := w.Write(rec); err != nil {
++			return err
++		}
++	}
++	w.Flush()
++	return w.Error()
++}
++
++// writeAmbiguousCSV пишет ambiguous.csv: BOM U+FEFF перед шапкой (RECON
++// §9), строка на матч, confidence — %.2f (§7).
++func writeAmbiguousCSV(path string, rows []store.AmbiguousRow) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++
++	if _, err := f.Write(bom); err != nil {
++		return err
++	}
++	w := newCSVWriter(f)
++	if err := w.Write([]string{
++		"yandex_name", "yandex_phone", "yandex_url",
++		"2gis_name", "2gis_phone", "2gis_url", "confidence", "method",
++	}); err != nil {
++		return err
++	}
++	for _, r := range rows {
++		rec := []string{
++			r.YandexName, r.YandexPhone, r.YandexURL,
++			r.TwogisName, r.TwogisPhone, r.TwogisURL,
++			fmtF2(r.Confidence), r.Method,
++		}
++		if err := w.Write(rec); err != nil {
++			return err
++		}
++	}
++	w.Flush()
++	return w.Error()
++}
+diff --git a/parser/v2/internal/export/csv_test.go b/parser/v2/internal/export/csv_test.go
+new file mode 100644
+index 0000000..7825c87
+--- /dev/null
++++ b/parser/v2/internal/export/csv_test.go
+@@ -0,0 +1,212 @@
++// Тесты CSV-писателей (Ф5, V2-SPEC §7, RECON §9): форматы float-колонок,
++// join-массивы, nil-хвост (last_review_at/branch_count), BOM ровно в
++// errors.csv/ambiguous.csv (и НЕ в лидовых), LF-концы, шапки дословно.
++package export
++
++import (
++	"bytes"
++	"encoding/csv"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// wantBOM — U+FEFF в байтах (RECON §9); по §7 только в errors/ambiguous.
++var wantBOM = []byte{0xEF, 0xBB, 0xBF}
++
++// readRaw читает файл целиком (для проверок BOM/CR).
++func readRaw(t *testing.T, path string) []byte {
++	t.Helper()
++	b, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatalf("read %s: %v", path, err)
++	}
++	return b
++}
++
++// readCSVRowsBOM читает CSV с разделителем ';' (encoding/csv — как эталон),
++// срезая BOM перед шапкой, если он есть.
++func readCSVRowsBOM(t *testing.T, path string) [][]string {
++	t.Helper()
++	raw := readRaw(t, path)
++	if bytes.HasPrefix(raw, wantBOM) {
++		raw = raw[3:]
++	}
++	r := csv.NewReader(bytes.NewReader(raw))
++	r.Comma = ';'
++	rows, err := r.ReadAll()
++	if err != nil {
++		t.Fatalf("parse %s: %v", path, err)
++	}
++	return rows
++}
++
++// TestFmtFloats — форматы float-колонок §7 (Review Focus №2): %.1f у
++// rating/score/value/solvency, %.2f у confidence — каждая колонка пинится
++// значением-эталоном.
++func TestFmtFloats(t *testing.T) {
++	cases := []struct {
++		name string
++		got  string
++		want string
++	}{
++		{"rating 5.0", fmtF1(5.0), "5.0"},
++		{"score 97.8", fmtF1(97.8), "97.8"},
++		{"value 92", fmtF1(92), "92.0"},
++		{"solvency 91.4", fmtF1(91.4), "91.4"},
++		{"confidence 0.93", fmtF2(0.93), "0.93"},
++		{"confidence 1", fmtF2(1), "1.00"},
++	}
++	for _, c := range cases {
++		if c.got != c.want {
++			t.Errorf("%s = %q, хочу %q", c.name, c.got, c.want)
++		}
++	}
++}
++
++// TestWriteLeadsCSV — шапка CSVHeader (24), строка лида по §7 (join ", ",
++// %.1f/%.2f, site 0/1), nil-хвост пустыми строками, LF-концы, BOM НЕТ.
++func TestWriteLeadsCSV(t *testing.T) {
++	dir := t.TempDir()
++	lastReview := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
++	branches := 3
++	full := store.Lead{
++		Kind: "single", Name: "Шоколад", Niche: "кофейни",
++		Categories: []string{"кофе", "десерты"},
++		Socials:    []string{"https://t.me/x", "https://vk.com/y"},
++		Bookings:   []string{"https://booking.example"},
++		Address:    "ул. Баумана, 1", Phone: "78432911016",
++		Rating: 5.0, Reviews: 59,
++		SiteYandex: true, Site2gis: false,
++		YandexURL:  "https://yandex.ru/maps/org/1",
++		Confidence: 0.93, Score: 97.8, Value: 92,
++		Tier: "A", Why: "solvency 97.8/115",
++		HasPhone: true, Fingerprint: "aa11",
++		Solvency: 91.4, SolvencyWhy: "итог",
++		LastReviewAt: &lastReview, BranchCount: &branches,
++	}
++	minimal := store.Lead{Name: "Минимал", Kind: "single", Fingerprint: "bb22"}
++
++	path := filepath.Join(dir, "leads.csv")
++	if err := writeLeadsCSV(path, []store.Lead{full, minimal}); err != nil {
++		t.Fatalf("writeLeadsCSV: %v", err)
++	}
++
++	rows := readCSVRowsBOM(t, path)
++	if len(rows) != 3 {
++		t.Fatalf("строк = %d, хочу 3 (шапка + 2)", len(rows))
++	}
++	if got := strings.Join(rows[0], ";"); got != strings.Join(CSVHeader, ";") {
++		t.Errorf("шапка не совпадает с CSVHeader:\n  %s", got)
++	}
++	want := []string{
++		"Шоколад", "кофейни", "кофе, десерты", "ул. Баумана, 1", "",
++		"78432911016", "https://t.me/x, https://vk.com/y", "https://booking.example",
++		"5.0", "59", "A", "solvency 97.8/115", "1", "0",
++		"https://yandex.ru/maps/org/1", "", "0.93", "97.8", "92.0", "single",
++		"91.4", "итог", lastReview.UTC().Format(time.RFC3339), "3",
++	}
++	if !reflect.DeepEqual(rows[1], want) {
++		t.Errorf("строка лида:\n  %q\nожидалось:\n  %q", rows[1], want)
++	}
++	tail := rows[2]
++	if len(tail) != 24 {
++		t.Fatalf("len строки = %d, хочу 24", len(tail))
++	}
++	if tail[22] != "" || tail[23] != "" {
++		t.Errorf("nil-хвост: %q/%q, хочу ''/''", tail[22], tail[23])
++	}
++
++	// LF-концы и отсутствие BOM в лидовом CSV (§7).
++	raw := readRaw(t, path)
++	if bytes.Contains(raw, []byte("\r")) {
++		t.Errorf("leads.csv содержит CR — нужен LF")
++	}
++	if bytes.HasPrefix(raw, wantBOM) {
++		t.Errorf("leads.csv начинается с BOM — BOM должен быть только в errors/ambiguous")
++	}
++}
++
++// TestWriteErrorsCSV — BOM EF BB BF перед шапкой stage;source;ref;message;
++// created_at (дословно), created_at RFC3339, LF-концы.
++func TestWriteErrorsCSV(t *testing.T) {
++	dir := t.TempDir()
++	at := time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
++	path := filepath.Join(dir, "errors.csv")
++	if err := writeErrorsCSV(path, []store.ErrorRow{
++		{Stage: "list", Source: "yandex", Ref: "кафе@район#3",
++			Message: "fetch after retries: http 502", CreatedAt: at},
++	}); err != nil {
++		t.Fatalf("writeErrorsCSV: %v", err)
++	}
++
++	raw := readRaw(t, path)
++	if !bytes.HasPrefix(raw, wantBOM) {
++		t.Errorf("errors.csv: нет BOM EF BB BF, первые байты % x", raw[:3])
++	}
++	if bytes.Contains(raw, []byte("\r")) {
++		t.Errorf("errors.csv содержит CR — нужен LF")
++	}
++
++	rows := readCSVRowsBOM(t, path)
++	if len(rows) != 2 {
++		t.Fatalf("строк = %d, хочу 2 (шапка + 1)", len(rows))
++	}
++	if got := strings.Join(rows[0], ";"); got != "stage;source;ref;message;created_at" {
++		t.Errorf("шапка errors.csv = %q", got)
++	}
++	want := []string{"list", "yandex", "кафе@район#3",
++		"fetch after retries: http 502", at.UTC().Format(time.RFC3339)}
++	if !reflect.DeepEqual(rows[1], want) {
++		t.Errorf("строка ошибки:\n  %q\nожидалось:\n  %q", rows[1], want)
++	}
++}
++
++// TestWriteAmbiguousCSV — BOM + шапка дословно (8 колонок §7), confidence
++// %.2f, телефоны уже строкой «p1, p2».
++func TestWriteAmbiguousCSV(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "ambiguous.csv")
++	if err := writeAmbiguousCSV(path, []store.AmbiguousRow{{
++		YandexName:  "Шоколад",
++		YandexPhone: "78432911011, 78432911012",
++		YandexURL:   "https://yandex.ru/maps/org/y1",
++		TwogisName:  "Шоколад",
++		TwogisPhone: "78432911031",
++		TwogisURL:   "https://2gis.ru/kazan/t1",
++		Confidence:  0.72,
++		Method:      "name+near",
++	}}); err != nil {
++		t.Fatalf("writeAmbiguousCSV: %v", err)
++	}
++
++	raw := readRaw(t, path)
++	if !bytes.HasPrefix(raw, wantBOM) {
++		t.Errorf("ambiguous.csv: нет BOM EF BB BF, первые байты % x", raw[:3])
++	}
++	if bytes.Contains(raw, []byte("\r")) {
++		t.Errorf("ambiguous.csv содержит CR — нужен LF")
++	}
++
++	rows := readCSVRowsBOM(t, path)
++	if len(rows) != 2 {
++		t.Fatalf("строк = %d, хочу 2 (шапка + 1)", len(rows))
++	}
++	if got := strings.Join(rows[0], ";"); got !=
++		"yandex_name;yandex_phone;yandex_url;2gis_name;2gis_phone;2gis_url;confidence;method" {
++		t.Errorf("шапка ambiguous.csv = %q", got)
++	}
++	want := []string{
++		"Шоколад", "78432911011, 78432911012", "https://yandex.ru/maps/org/y1",
++		"Шоколад", "78432911031", "https://2gis.ru/kazan/t1",
++		"0.72", "name+near",
++	}
++	if !reflect.DeepEqual(rows[1], want) {
++		t.Errorf("строка ambiguous:\n  %q\nожидалось:\n  %q", rows[1], want)
++	}
++}
+diff --git a/parser/v2/internal/export/export.go b/parser/v2/internal/export/export.go
+index ff2c449..bdc5f20 100644
+--- a/parser/v2/internal/export/export.go
++++ b/parser/v2/internal/export/export.go
+@@ -1,7 +1,7 @@
+ // Package export — контракты выгрузок v2 (V2-SPEC §7, R8): единая шапка CSV,
+-// состав файлов и структура JSON статуса CLI. Пакет чистый: только данные,
+-// записи файлов (Ф2) и выборка строк из store.Lead здесь нет — Lead из
+-// internal/store лишь источник значений колонок (22 колонки v1 + 2 новые).
++// состав файлов и структура JSON статуса CLI. Писатели CSV в csv.go, JSON в
++// json.go (Task 3), оркестрация в writeall.go; Lead из internal/store —
++// источник значений колонок (22 колонки v1 + 2 новые).
+ //
+ // Кодировка UTF-8, LF, разделитель «;» (§7); форматы значений — RECON §9.
+ package export
+diff --git a/parser/v2/internal/store/read.go b/parser/v2/internal/store/read.go
+new file mode 100644
+index 0000000..2a48735
+--- /dev/null
++++ b/parser/v2/internal/store/read.go
+@@ -0,0 +1,216 @@
++// Read-слой для экспорта (Ф5): выборки по прогону — leads, errors,
++// ambiguous-матчи и счётчики orgs (V2-SPEC §5/§7/§8). Один SELECT на
++// метод; время в БД — RFC3339 UTC (§5), читается через parseTime.
++// Методы только читают: записи не меняют.
++package store
++
++import (
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"strings"
++	"time"
++)
++
++// ErrorRow — строка errors для errors.csv (§7): поля + created_at.
++type ErrorRow struct {
++	Stage     string
++	Source    string
++	Ref       string
++	Message   string
++	CreatedAt time.Time
++}
++
++// AmbiguousRow — строка ambiguous.csv (§7): стороны матча + confidence/
++// method. Телефоны — JSON-массив orgs.phones, join ", ".
++type AmbiguousRow struct {
++	YandexName  string
++	YandexPhone string
++	YandexURL   string
++	TwogisName  string
++	TwogisPhone string
++	TwogisURL   string
++	Confidence  float64
++	Method      string
++}
++
++// OrgCounts — счётчики orgs прогона для summary.json (§7).
++type OrgCounts struct {
++	Total   int
++	Yandex  int
++	Twogis  int
++	Details int
++}
++
++// leadColumns — колонки SELECT для LeadsByRun: тот же набор, что пишет
++// UpsertLead (порядок — как в его INSERT), плюс id.
++const leadColumns = `id, run_id, kind, name, niche, categories, address,
++	district, phone, socials, bookings, rating, reviews, site_yandex,
++	site_2gis, yandex_url, twogis_url, confidence, score, value, tier, why,
++	has_phone, sent_to_tg, fingerprint, created_at, solvency, solvency_why,
++	last_review_at, branch_count, socials_live, socials_checked`
++
++// unmarshalStrings — чтение JSON-массива строк (categories/socials/
++// bookings); пустое или не-массив значение → nil.
++func unmarshalStrings(raw string) []string {
++	if raw == "" {
++		return nil
++	}
++	var v []string
++	if err := json.Unmarshal([]byte(raw), &v); err != nil {
++		return nil
++	}
++	if len(v) == 0 {
++		return nil
++	}
++	return v
++}
++
++// orgPhones — JSON-массив phones орга → «p1, p2»; пусто/ошибка → "".
++func orgPhones(raw string) string {
++	return strings.Join(unmarshalStrings(raw), ", ")
++}
++
++// leadScan сканирует строку leads в колонках leadColumns (см. LeadsByRun).
++func leadScan(scan func(dest ...any) error) (Lead, error) {
++	var l Lead
++	var categories, socials, bookings, createdAt string
++	var siteYandex, site2gis, hasPhone, sentToTg int
++	var lastReviewAt sql.NullString
++	var branchCount, socialsLive, socialsChecked sql.NullInt64
++	err := scan(&l.ID, &l.RunID, &l.Kind, &l.Name, &l.Niche, &categories,
++		&l.Address, &l.District, &l.Phone, &socials, &bookings,
++		&l.Rating, &l.Reviews, &siteYandex, &site2gis,
++		&l.YandexURL, &l.TwogisURL, &l.Confidence, &l.Score, &l.Value,
++		&l.Tier, &l.Why, &hasPhone, &sentToTg, &l.Fingerprint, &createdAt,
++		&l.Solvency, &l.SolvencyWhy, &lastReviewAt, &branchCount,
++		&socialsLive, &socialsChecked)
++	if err != nil {
++		return l, err
++	}
++	l.Categories = unmarshalStrings(categories)
++	l.Socials = unmarshalStrings(socials)
++	l.Bookings = unmarshalStrings(bookings)
++	l.SiteYandex = siteYandex != 0
++	l.Site2gis = site2gis != 0
++	l.HasPhone = hasPhone != 0
++	l.SentToTg = sentToTg != 0
++	if l.CreatedAt, err = parseTime(createdAt); err != nil {
++		return l, fmt.Errorf("leads.created_at: %w", err)
++	}
++	if lastReviewAt.Valid {
++		t, err := parseTime(lastReviewAt.String)
++		if err != nil {
++			return l, fmt.Errorf("leads.last_review_at: %w", err)
++		}
++		l.LastReviewAt = &t
++	}
++	if branchCount.Valid {
++		v := int(branchCount.Int64)
++		l.BranchCount = &v
++	}
++	l.SocialsLive = int(socialsLive.Int64)
++	l.SocialsChecked = int(socialsChecked.Int64)
++	return l, nil
++}
++
++// LeadsByRun — все лиды прогона, порядок id ASC (§5): базовый порядок
++// экспортных файлов (кроме tier_* — их сортирует WriteAll).
++func (s *Store) LeadsByRun(runID int64) ([]Lead, error) {
++	rows, err := s.db.Query(
++		`SELECT `+leadColumns+` FROM leads WHERE run_id = ? ORDER BY id ASC`, runID,
++	)
++	if err != nil {
++		return nil, fmt.Errorf("select leads run %d: %w", runID, err)
++	}
++	defer rows.Close()
++	var out []Lead
++	for rows.Next() {
++		l, err := leadScan(rows.Scan)
++		if err != nil {
++			return nil, fmt.Errorf("scan leads run %d: %w", runID, err)
++		}
++		out = append(out, l)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("leads run %d: %w", runID, err)
++	}
++	return out, nil
++}
++
++// ErrorsByRun — ошибки fetch прогона, порядок id ASC (§7 errors.csv).
++func (s *Store) ErrorsByRun(runID int64) ([]ErrorRow, error) {
++	const q = `SELECT stage, source, ref, message, created_at
++		FROM errors WHERE run_id = ? ORDER BY id ASC`
++	rows, err := s.db.Query(q, runID)
++	if err != nil {
++		return nil, fmt.Errorf("select errors run %d: %w", runID, err)
++	}
++	defer rows.Close()
++	var out []ErrorRow
++	for rows.Next() {
++		var r ErrorRow
++		var createdAt string
++		if err := rows.Scan(&r.Stage, &r.Source, &r.Ref, &r.Message, &createdAt); err != nil {
++			return nil, fmt.Errorf("scan errors run %d: %w", runID, err)
++		}
++		if r.CreatedAt, err = parseTime(createdAt); err != nil {
++			return nil, fmt.Errorf("errors.created_at run %d: %w", runID, err)
++		}
++		out = append(out, r)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("errors run %d: %w", runID, err)
++	}
++	return out, nil
++}
++
++// AmbiguousByRun — ambiguous-матчи прогона для ambiguous.csv (§7):
++// JOIN orgs обеих сторон (yandex_org_id/twogis_org_id), порядок m.id ASC.
++// URL стороны — card_url орга соответствующего источника; телефоны —
++// JSON-массив orgs.phones, join ", ".
++func (s *Store) AmbiguousByRun(runID int64) ([]AmbiguousRow, error) {
++	const q = `SELECT y.name, y.phones, y.card_url, t.name, t.phones, t.card_url,
++		m.confidence, m.method
++	FROM matches m
++	JOIN orgs y ON y.id = m.yandex_org_id
++	JOIN orgs t ON t.id = m.twogis_org_id
++	WHERE m.status = 'ambiguous' AND m.run_id = ?
++	ORDER BY m.id ASC`
++	rows, err := s.db.Query(q, runID)
++	if err != nil {
++		return nil, fmt.Errorf("select ambiguous run %d: %w", runID, err)
++	}
++	defer rows.Close()
++	var out []AmbiguousRow
++	for rows.Next() {
++		var r AmbiguousRow
++		var yPhones, tPhones string
++		if err := rows.Scan(&r.YandexName, &yPhones, &r.YandexURL,
++			&r.TwogisName, &tPhones, &r.TwogisURL, &r.Confidence, &r.Method); err != nil {
++			return nil, fmt.Errorf("scan ambiguous run %d: %w", runID, err)
++		}
++		r.YandexPhone = orgPhones(yPhones)
++		r.TwogisPhone = orgPhones(tPhones)
++		out = append(out, r)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("ambiguous run %d: %w", runID, err)
++	}
++	return out, nil
++}
++
++// OrgCounts — счётчики orgs прогона (summary.json §7): всего, по
++// источникам и с загруженными деталями (details_fetched=1).
++func (s *Store) OrgCounts(runID int64) (OrgCounts, error) {
++	const q = `SELECT COUNT(*),
++		COALESCE(SUM(CASE WHEN source = 'yandex' THEN 1 ELSE 0 END), 0),
++		COALESCE(SUM(CASE WHEN source = '2gis' THEN 1 ELSE 0 END), 0),
++		COALESCE(SUM(CASE WHEN details_fetched = 1 THEN 1 ELSE 0 END), 0)
++	FROM orgs WHERE run_id = ?`
++	var c OrgCounts
++	if err := s.db.QueryRow(q, runID).Scan(&c.Total, &c.Yandex, &c.Twogis, &c.Details); err != nil {
++		return OrgCounts{}, fmt.Errorf("count orgs run %d: %w", runID, err)
++	}
++	return c, nil
++}
+diff --git a/parser/v2/internal/store/read_test.go b/parser/v2/internal/store/read_test.go
+new file mode 100644
+index 0000000..f52d72b
+--- /dev/null
++++ b/parser/v2/internal/store/read_test.go
+@@ -0,0 +1,286 @@
++// Тесты read-слоя (Ф5): выборки экспорта по прогону — LeadsByRun,
++// ErrorsByRun, AmbiguousByRun, OrgCounts. Только временные БД
++// (t.TempDir()), эталонный scraper.db тестами не затрагивается.
++package store
++
++import (
++	"reflect"
++	"testing"
++	"time"
++)
++
++// seedReadFixture наполняет temp-БД под read-тесты: прогон, 3 орга
++// (2 yandex + 1 2gis, у первого details_fetched), 2 матча
++// (ambiguous + matched), 2 лида (полный + минимальный), 2 ошибки.
++// Возвращает store и id прогона.
++func seedReadFixture(t *testing.T) (*Store, int64) {
++	t.Helper()
++	s := openTemp(t)
++
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++
++	fetched := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
++	orgs := []Org{
++		{
++			RunID: runID, Source: "yandex", SourceID: "y1", Name: "Шоколад",
++			NameNorm: "шоколад", Address: "ул. Баумана, 1",
++			Phones:   []string{"78432911011", "78432911012"},
++			Socials:  []string{"https://t.me/choco"},
++			Bookings: []string{},
++			Rating:   4.9, Reviews: 59,
++			CardURL:        "https://yandex.ru/maps/org/y1",
++			DetailsFetched: true, FetchedAt: fetched,
++		},
++		{
++			RunID: runID, Source: "yandex", SourceID: "y2", Name: "Кофе Хауз",
++			NameNorm: "кофе хауз", Address: "ул. Пушкина, 2",
++			Phones: []string{"78432911021"},
++			Rating: 4.5, Reviews: 30,
++			CardURL:   "https://yandex.ru/maps/org/y2",
++			FetchedAt: fetched,
++		},
++		{
++			RunID: runID, Source: "2gis", SourceID: "t1", Name: "Шоколад",
++			NameNorm: "шоколад", Address: "ул. Баумана, 3",
++			Phones: []string{"78432911031"},
++			Rating: 4.7, Reviews: 41,
++			CardURL:   "https://2gis.ru/kazan/t1",
++			FetchedAt: fetched,
++		},
++	}
++	for i, o := range orgs {
++		if err := s.UpsertOrg(o); err != nil {
++			t.Fatalf("UpsertOrg %d: %v", i, err)
++		}
++	}
++
++	// id оргов — автоинкремент в порядке вставки: y1=1, y2=2, t1=3.
++	matches := []Match{
++		{YandexOrgID: 1, TwogisOrgID: 3, Confidence: 0.72, Method: "name+near", Status: "ambiguous"},
++		{YandexOrgID: 2, TwogisOrgID: 3, Confidence: 0.98, Method: "phone", Status: "matched"},
++	}
++	for i, m := range matches {
++		if err := s.UpsertMatch(m); err != nil {
++			t.Fatalf("UpsertMatch %d: %v", i, err)
++		}
++	}
++
++	created := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
++	lastReview := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
++	branches := 3
++	leads := []Lead{
++		{
++			RunID: runID, Kind: "pair", Name: "Шоколад", Niche: "кофейни",
++			Categories: []string{"кофе", "десерты"},
++			Socials:    []string{"https://t.me/choco"}, Bookings: []string{},
++			Address: "ул. Баумана, 1", Phone: "78432911011, 78432911031",
++			Rating: 4.8, Reviews: 100,
++			SiteYandex: true, Site2gis: false,
++			YandexURL: "https://yandex.ru/maps/org/y1", TwogisURL: "https://2gis.ru/kazan/t1",
++			Confidence: 0.72, Score: 97.8, Value: 92,
++			Tier: "A", Why: "solvency 97.8/115",
++			HasPhone: true, Fingerprint: "aa11",
++			CreatedAt: created, Solvency: 97.8, SolvencyWhy: "итог",
++			SocialsLive: 1, SocialsChecked: 2,
++			LastReviewAt: &lastReview, BranchCount: &branches,
++		},
++		{
++			RunID: runID, Kind: "single", Name: "Кофе Хауз", Niche: "кофейни",
++			Phone: "78432911021", Rating: 4.5, Reviews: 30,
++			Tier: "B", Why: "solvency 40/115",
++			HasPhone: true, Fingerprint: "bb22",
++			CreatedAt: created.Add(time.Hour), Solvency: 40,
++			LastReviewAt: nil, BranchCount: nil,
++		},
++	}
++	for i, l := range leads {
++		if err := s.UpsertLead(l); err != nil {
++			t.Fatalf("UpsertLead %d: %v", i, err)
++		}
++	}
++
++	errs := [][4]string{
++		{"list", "yandex", "кафе@район#3", "fetch after retries: http 502"},
++		{"detail", "2gis", "https://2gis.ru/kazan/t2", "detail: timeout"},
++	}
++	for _, e := range errs {
++		if err := s.AddError(e[0], e[1], e[2], e[3]); err != nil {
++			t.Fatalf("AddError %v: %v", e, err)
++		}
++	}
++	return s, runID
++}
++
++// TestLeadsByRun — полный скан строки leads в структуру Lead (§5/§8):
++// порядок id ASC, JSON-массивы, bool-колонки, nil-хвост (last_review_at/
++// branch_count), время первой вставки; чужой прогон — пусто.
++func TestLeadsByRun(t *testing.T) {
++	s, runID := seedReadFixture(t)
++
++	leads, err := s.LeadsByRun(runID)
++	if err != nil {
++		t.Fatalf("LeadsByRun: %v", err)
++	}
++	if len(leads) != 2 {
++		t.Fatalf("LeadsByRun = %d строк, хочу 2", len(leads))
++	}
++
++	// Порядок id ASC: aa11 вставлен первым.
++	if leads[0].Fingerprint != "aa11" || leads[1].Fingerprint != "bb22" {
++		t.Fatalf("порядок нарушен: %q, %q", leads[0].Fingerprint, leads[1].Fingerprint)
++	}
++
++	a := leads[0]
++	if a.ID != 1 || a.RunID != runID || a.Kind != "pair" || a.Name != "Шоколад" || a.Niche != "кофейни" {
++		t.Errorf("шапка лида: %+v", a)
++	}
++	if !reflect.DeepEqual(a.Categories, []string{"кофе", "десерты"}) {
++		t.Errorf("Categories = %v", a.Categories)
++	}
++	if !reflect.DeepEqual(a.Socials, []string{"https://t.me/choco"}) {
++		t.Errorf("Socials = %v", a.Socials)
++	}
++	if len(a.Bookings) != 0 {
++		t.Errorf("Bookings = %v, хочу пустой", a.Bookings)
++	}
++	if a.District != "" { // R10: в БД всегда ''
++		t.Errorf("District = %q, хочу ''", a.District)
++	}
++	if a.Phone != "78432911011, 78432911031" || a.Rating != 4.8 || a.Reviews != 100 {
++		t.Errorf("phone/rating/reviews = %q/%v/%d", a.Phone, a.Rating, a.Reviews)
++	}
++	if !a.SiteYandex || a.Site2gis {
++		t.Errorf("site-флаги = %v/%v", a.SiteYandex, a.Site2gis)
++	}
++	if a.YandexURL != "https://yandex.ru/maps/org/y1" || a.TwogisURL != "https://2gis.ru/kazan/t1" {
++		t.Errorf("URL-ы = %q / %q", a.YandexURL, a.TwogisURL)
++	}
++	if a.Confidence != 0.72 || a.Score != 97.8 || a.Value != 92 {
++		t.Errorf("conf/score/value = %v/%v/%v", a.Confidence, a.Score, a.Value)
++	}
++	if a.Tier != "A" || a.Why != "solvency 97.8/115" || !a.HasPhone || a.SentToTg {
++		t.Errorf("tier/why/has_phone/sent_to_tg = %q/%q/%v/%v", a.Tier, a.Why, a.HasPhone, a.SentToTg)
++	}
++	if a.Solvency != 97.8 || a.SolvencyWhy != "итог" {
++		t.Errorf("solvency = %v/%q", a.Solvency, a.SolvencyWhy)
++	}
++	if a.SocialsLive != 1 || a.SocialsChecked != 2 {
++		t.Errorf("socials_live/checked = %d/%d", a.SocialsLive, a.SocialsChecked)
++	}
++	wantCreated := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
++	if !a.CreatedAt.Equal(wantCreated) {
++		t.Errorf("CreatedAt = %v, хочу %v", a.CreatedAt, wantCreated)
++	}
++	wantLastReview := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
++	if a.LastReviewAt == nil || !a.LastReviewAt.Equal(wantLastReview) {
++		t.Errorf("LastReviewAt = %v, хочу %v", a.LastReviewAt, wantLastReview)
++	}
++	if a.BranchCount == nil || *a.BranchCount != 3 {
++		t.Errorf("BranchCount = %v, хочу 3", a.BranchCount)
++	}
++
++	// Второй лид: nil-хвост и время второй вставки.
++	b := leads[1]
++	if b.LastReviewAt != nil || b.BranchCount != nil {
++		t.Errorf("LastReviewAt/BranchCount = %v/%v, хочу nil", b.LastReviewAt, b.BranchCount)
++	}
++	if !b.CreatedAt.Equal(wantCreated.Add(time.Hour)) {
++		t.Errorf("CreatedAt = %v, хочу %v", b.CreatedAt, wantCreated.Add(time.Hour))
++	}
++
++	// Чужой прогон — пусто.
++	empty, err := s.LeadsByRun(runID + 1)
++	if err != nil {
++		t.Fatalf("LeadsByRun чужой прогон: %v", err)
++	}
++	if len(empty) != 0 {
++		t.Errorf("чужой прогон: %d строк, хочу 0", len(empty))
++	}
++}
++
++// TestErrorsByRun — ошибки fetch прогона: 2 строки, порядок id ASC,
++// поля и created_at (RFC3339 из БД); чужой прогон — пусто.
++func TestErrorsByRun(t *testing.T) {
++	s, runID := seedReadFixture(t)
++
++	rows, err := s.ErrorsByRun(runID)
++	if err != nil {
++		t.Fatalf("ErrorsByRun: %v", err)
++	}
++	if len(rows) != 2 {
++		t.Fatalf("ErrorsByRun = %d строк, хочу 2", len(rows))
++	}
++	first, second := rows[0], rows[1]
++	if first.Stage != "list" || first.Source != "yandex" || first.Ref != "кафе@район#3" ||
++		first.Message != "fetch after retries: http 502" {
++		t.Errorf("строка 1 = %+v", first)
++	}
++	if second.Stage != "detail" || second.Source != "2gis" ||
++		second.Ref != "https://2gis.ru/kazan/t2" || second.Message != "detail: timeout" {
++		t.Errorf("строка 2 = %+v", second)
++	}
++	if first.CreatedAt.IsZero() || second.CreatedAt.IsZero() {
++		t.Errorf("created_at нулевой: %v / %v", first.CreatedAt, second.CreatedAt)
++	}
++
++	empty, err := s.ErrorsByRun(runID + 1)
++	if err != nil {
++		t.Fatalf("ErrorsByRun чужой прогон: %v", err)
++	}
++	if len(empty) != 0 {
++		t.Errorf("чужой прогон: %d строк, хочу 0", len(empty))
++	}
++}
++
++// TestAmbiguousByRun — только ambiguous-матчи прогона; имена/телефоны
++// (join ", " из JSON orgs.phones)/card_url обеих сторон, confidence, method.
++func TestAmbiguousByRun(t *testing.T) {
++	s, runID := seedReadFixture(t)
++
++	rows, err := s.AmbiguousByRun(runID)
++	if err != nil {
++		t.Fatalf("AmbiguousByRun: %v", err)
++	}
++	if len(rows) != 1 {
++		t.Fatalf("AmbiguousByRun = %d строк, хочу 1 (только ambiguous)", len(rows))
++	}
++	want := AmbiguousRow{
++		YandexName:  "Шоколад",
++		YandexPhone: "78432911011, 78432911012",
++		YandexURL:   "https://yandex.ru/maps/org/y1",
++		TwogisName:  "Шоколад",
++		TwogisPhone: "78432911031",
++		TwogisURL:   "https://2gis.ru/kazan/t1",
++		Confidence:  0.72,
++		Method:      "name+near",
++	}
++	if rows[0] != want {
++		t.Errorf("AmbiguousRow = %+v, хочу %+v", rows[0], want)
++	}
++
++	empty, err := s.AmbiguousByRun(runID + 1)
++	if err != nil {
++		t.Fatalf("AmbiguousByRun чужой прогон: %v", err)
++	}
++	if len(empty) != 0 {
++		t.Errorf("чужой прогон: %d строк, хочу 0", len(empty))
++	}
++}
++
++// TestOrgCounts — счётчики orgs прогона: всего, по источникам,
++// с загруженными деталями.
++func TestOrgCounts(t *testing.T) {
++	s, runID := seedReadFixture(t)
++
++	c, err := s.OrgCounts(runID)
++	if err != nil {
++		t.Fatalf("OrgCounts: %v", err)
++	}
++	want := OrgCounts{Total: 3, Yandex: 2, Twogis: 1, Details: 1}
++	if c != want {
++		t.Errorf("OrgCounts = %+v, хочу %+v", c, want)
++	}
++}

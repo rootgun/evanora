@@ -1,0 +1,174 @@
+diff --git a/parser/v2/internal/normalize/normalize.go b/parser/v2/internal/normalize/normalize.go
+index fc96f27..6b6939a 100644
+--- a/parser/v2/internal/normalize/normalize.go
++++ b/parser/v2/internal/normalize/normalize.go
+@@ -245,23 +245,27 @@ const (
+ 	KindOwn Kind = iota
+ 	// KindBooking — домен сервиса онлайн-записи.
+ 	KindBooking
+ 	// KindSocial — соцсеть или мессенджер.
+ 	KindSocial
+ 	// KindIgnore — агрегатор/справочник, «своим сайтом» не считается.
+ 	KindIgnore
+ )
+ 
+ // LinkKind классифицирует хост по RECON §5: точное совпадение с доменом ИЛИ
+-// суффикс *.{домен}. Приоритет: booking → social → ignore → own.
++// суффикс *.{домен}. Приоритет: пустой хост → ignore, затем booking → social →
++// ignore → own. Пустой хост — не «свой сайт» (M7).
+ func LinkKind(host string, booking, socials, ignoreSite []string) Kind {
+ 	host = strings.ToLower(strings.TrimSpace(host))
++	if host == "" {
++		return KindIgnore
++	}
+ 	switch {
+ 	case hostMatches(host, booking):
+ 		return KindBooking
+ 	case hostMatches(host, socials):
+ 		return KindSocial
+ 	case hostMatches(host, ignoreSite):
+ 		return KindIgnore
+ 	}
+ 	return KindOwn
+ }
+@@ -273,20 +277,55 @@ func hostMatches(host string, domains []string) bool {
+ 		if d == "" {
+ 			continue
+ 		}
+ 		if host == d || strings.HasSuffix(host, "."+d) {
+ 			return true
+ 		}
+ 	}
+ 	return false
+ }
+ 
++// ClassifyURLs: siteURL — первый URL с хостом KindOwn; socials — KindSocial;
++// bookings — KindBooking (в порядке входа, Unique). KindIgnore и пустые хосты
++// отбрасываются. «Свой сайт» = первый хост НЕ из списков (RECON §5).
++// Именованные результаты из брифа (socials, bookings) совпали бы по имени с
++// параметром socials — в Go это одна область видимости, поэтому результаты
++// безымянные; типы вызова не меняются.
++func ClassifyURLs(rawURLs []string, booking, socials, ignoreSite []string) (string, []string, []string) {
++	var site string
++	var socialRaw, bookingRaw []string
++	for _, raw := range rawURLs {
++		host := HostOf(raw)
++		if host == "" {
++			continue
++		}
++		switch LinkKind(host, booking, socials, ignoreSite) {
++		case KindOwn:
++			if site == "" {
++				site = raw
++			}
++		case KindSocial:
++			socialRaw = append(socialRaw, raw)
++		case KindBooking:
++			bookingRaw = append(bookingRaw, raw)
++		}
++	}
++	var socialOut, bookingOut []string
++	if len(socialRaw) > 0 {
++		socialOut = Unique(socialRaw)
++	}
++	if len(bookingRaw) > 0 {
++		bookingOut = Unique(bookingRaw)
++	}
++	return site, socialOut, bookingOut
++}
++
+ // HostOf извлекает хост из URL по правилам v1 (дизассемблер hostOf):
+ // TrimSpace, при отсутствии схемы подставляется http://, хост без порта,
+ // нижний регистр, префикс www. отбрасывается. Некорректный URL → "".
+ func HostOf(rawURL string) string {
+ 	s := strings.TrimSpace(rawURL)
+ 	if s == "" {
+ 		return ""
+ 	}
+ 	if !strings.Contains(s, "://") {
+ 		s = "http://" + s
+diff --git a/parser/v2/internal/normalize/normalize_test.go b/parser/v2/internal/normalize/normalize_test.go
+index 4ba8ac9..7deab25 100644
+--- a/parser/v2/internal/normalize/normalize_test.go
++++ b/parser/v2/internal/normalize/normalize_test.go
+@@ -279,29 +279,79 @@ func TestLinkKind(t *testing.T) {
+ 		{"foo.yclients.com", KindBooking},
+ 		{"sberhealth.ru", KindBooking}, // есть и в booking, и в ignore — booking приоритетнее
+ 		{"vk.com", KindSocial},
+ 		{"VK.COM", KindSocial},
+ 		{"t.me", KindSocial},
+ 		{"2gis.ru", KindIgnore},
+ 		{"zoon.ru", KindIgnore},
+ 		{"my-salon-kzn.ru", KindOwn},
+ 		{"notyclients.com", KindOwn},
+ 		{"yclients.com.evil.ru", KindOwn},
+-		{"", KindOwn},
++		{"", KindIgnore}, // M7: пустой хост — не «свой сайт»
+ 	}
+ 	for _, c := range cases {
+ 		if got := LinkKind(c.host, bookingDomains, socialDomains, ignoreDomains); got != c.want {
+ 			t.Errorf("LinkKind(%q) = %v, ожидалось %v", c.host, got, c.want)
+ 		}
+ 	}
+ }
+ 
++// TestLinkKindEmptyHost проверяет фикс M7: пустой хост не является «своим
++// сайтом», LinkKind("") обязан возвращать KindIgnore.
++func TestLinkKindEmptyHost(t *testing.T) {
++	if got := LinkKind("", bookingDomains, socialDomains, ignoreDomains); got != KindIgnore {
++		t.Errorf("LinkKind(\"\") = %v, ожидалось %v", got, KindIgnore)
++	}
++}
++
++// TestClassifyURLs проверяет расклад ссылок карточки по классам (RECON §5):
++// siteURL — первый хост НЕ из списков, socials/bookings — в порядке входа
++// с Unique, ignore-хосты и пустые хосты отбрасываются.
++func TestClassifyURLs(t *testing.T) {
++	booking := []string{"yclients.com"}
++	socials := []string{"vk.com"}
++	ignoreSite := []string{"2gis.ru"}
++
++	// 1. Основной расклад: пустая строка и ignore-хост отброшены.
++	in := []string{
++		"https://shokolad-kzn.ru", "",
++		"https://vk.com/shokolad", "https://yclients.com/shokolad",
++		"https://2gis.ru/foo",
++	}
++	site, gotSocials, gotBookings := ClassifyURLs(in, booking, socials, ignoreSite)
++	if site != "https://shokolad-kzn.ru" {
++		t.Errorf("siteURL = %q, ожидалось %q", site, "https://shokolad-kzn.ru")
++	}
++	if want := []string{"https://vk.com/shokolad"}; !slices.Equal(gotSocials, want) {
++		t.Errorf("socials = %v, ожидалось %v", gotSocials, want)
++	}
++	if want := []string{"https://yclients.com/shokolad"}; !slices.Equal(gotBookings, want) {
++		t.Errorf("bookings = %v, ожидалось %v", gotBookings, want)
++	}
++
++	// 2. Все ссылки из ignore → ничего; пустой вход → ничего.
++	if site, gotSocials, gotBookings = ClassifyURLs([]string{"https://2gis.ru/foo"}, booking, socials, ignoreSite); site != "" || gotSocials != nil || gotBookings != nil {
++		t.Errorf("все ignore: (%q, %v, %v), ожидалось (%q, nil, nil)", site, gotSocials, gotBookings, "")
++	}
++	if site, gotSocials, gotBookings = ClassifyURLs(nil, booking, socials, ignoreSite); site != "" || gotSocials != nil || gotBookings != nil {
++		t.Errorf("пустой вход: (%q, %v, %v), ожидалось (%q, nil, nil)", site, gotSocials, gotBookings, "")
++	}
++
++	// Unique: повторные ссылки схлопываются, порядок первого вхождения.
++	dupSite, dupSocials, dupBookings := ClassifyURLs(
++		[]string{"https://vk.com/a", "https://vk.com/a", "https://yclients.com/b", "https://yclients.com/b"},
++		booking, socials, ignoreSite)
++	if dupSite != "" || !slices.Equal(dupSocials, []string{"https://vk.com/a"}) || !slices.Equal(dupBookings, []string{"https://yclients.com/b"}) {
++		t.Errorf("дубликаты: (%q, %v, %v)", dupSite, dupSocials, dupBookings)
++	}
++}
++
+ // TestHostOf проверяет извлечение хоста из URL по правилам v1: подстановка
+ // схемы, без пути/порта, нижний регистр, срез префикса www.
+ func TestHostOf(t *testing.T) {
+ 	cases := []struct{ in, want string }{
+ 		{"https://foo.yclients.com/path?x=1#frag", "foo.yclients.com"},
+ 		{"https://VK.COM", "vk.com"},
+ 		{"http://example.com:8443/x", "example.com"},
+ 		{"https://yclients.com", "yclients.com"},
+ 		{"vk.com/path", "vk.com"},
+ 		{"https://www.yclients.com/x", "yclients.com"},

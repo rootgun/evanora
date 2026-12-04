@@ -1,0 +1,423 @@
+diff --git a/.gitignore b/.gitignore
+index 771c9fd..119874c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -10,3 +10,7 @@ demos/
+ 
+ # Node и прочий мусор
+ node_modules/
++
++# Рантайм-данные парсера v2 (живые прогоны Ф7)
++parser/data/v2.db
++parser/data/export-v2/
+diff --git a/parser/v2/config.acceptance.yaml b/parser/v2/config.acceptance.yaml
+new file mode 100644
+index 0000000..61f4a6e
+--- /dev/null
++++ b/parser/v2/config.acceptance.yaml
+@@ -0,0 +1,225 @@
++# Конфиг парсера v2.
++#
++# Значения секций city/districts/niches/sources/filters/verify/rate/matching/
++# user_agent взяты из parser/config.yaml (живой конфиг v1-бинарника).
++# Добавления v2 (V2-SPEC §9): rate.robots, domains, storage v2, score_path.
++# Секции browser/telegram/quality/storage.raw_jsonl в v2 не используются —
++# при загрузке Load предупреждает о них (V2-SPEC §2).
++#
++# Acceptance-профиль Ф7 (живая приёмка на VPS): отличается от config.yaml
++# только districts (2 района) и filters.max_pages (3). Относительные пути
++# НЕ менять — release-раскладка /opt/scraper-v2/{scraper2,score.yaml,
++# parser/v2/config.yaml} делает их рабочими.
++
++city: Казань
++city_slug: kazan
++yandex_region: "43"
++
++# Яндекс отдаёт максимум ~75 организаций на один поисковый запрос.
++# Районные варианты умножают покрытие, 2ГИС остаётся без изменений.
++districts:
++  - Вахитовский
++  - Приволжский
++
++niches:
++  - name: Красота и уход
++    rubrics:
++      - барбершоп
++      - салон красоты
++      - ногтевая студия
++      - массаж
++      - косметология
++      - брови и ресницы
++      - тату салон
++      - эпиляция
++      - парикмахерская
++      - шугаринг
++      - лазерная эпиляция
++      - спа
++  - name: Медицина
++    rubrics:
++      - стоматология
++      - медицинский центр
++      - клиника
++      - лаборатория
++      - узи
++      - офтальмология
++      - имплантация зубов
++      - ортодонтия
++      - пластическая хирургия
++      - дерматология
++  - name: Ремонт и стройка
++    rubrics:
++      - ремонт квартир
++      - натяжные потолки
++      - окна
++      - кухни на заказ
++      - шкафы-купе
++      - электрик
++      - сантехника
++      - дизайн интерьера
++      - ремонт под ключ
++      - клининг
++      - заборы
++      - кондиционеры
++
++sources:
++  yandex: true
++  2gis: true
++
++# Путь к score.yaml (веса solvency) — относительно каталога этого конфига.
++score_path: ../../score.yaml
++
++filters:
++  min_reviews: 50
++  min_rating: 4.0
++  max_pages: 3
++  ignore_booking_sites: true
++
++# Секция v1: в v2 tier считается по score.yaml.thresholds (R2), поля
++# игнорируются с предупреждением при загрузке.
++quality:
++  tier_a_score: 70
++  tier_b_score: 45
++  telegram_limit: 30
++  max_shared_phone: 3
++  niche_value:
++    Красота и уход: 1.0
++    Медицина: 1.25
++    Ремонт и стройка: 1.35
++    Прочее: 0.7
++
++verify:
++  enabled: true
++  delay_ms: 2000
++  timeout_ms: 12000
++  max_per_run: 100
++  cache_days: 30
++
++rate:
++  delay_ms: 1100
++  jitter_ms: 400
++  timeout_ms: 30000
++  retries: 3
++  robots: true # NEW (R3): уважать robots.txt
++
++# NEW (LinkKind/has_site): классификация хостов. Совпадение — точное имя хоста
++# или суффикс-домен (*.{домен}). Списки перенесены из бинарника v1 (RECON §5),
++# изменение списка — правкой конфига, без кода.
++domains:
++  booking: # онлайн-запись (filters.ignore_booking_sites)
++    - yclients.com
++    - yclients.ru
++    - dikidi.ru
++    - dikidi.net
++    - navse360.ru
++    - beautypro.ru
++    - sberhealth.ru
++  socials: # соцсети/мессенджеры → orgs.socials
++    - vk.com
++    - vk.ru
++    - t.me
++    - telegram.me
++    - wa.me
++    - whatsapp.com
++    - max.ru
++    - instagram.com
++    - facebook.com
++    - ok.ru
++    - youtube.com
++    - youtu.be
++    - tiktok.com
++    - taplink.cc
++    - linktr.ee
++  ignore_site: # не «свой сайт» (агрегаторы, справочники, СМИ) — 66 доменов
++    - yclients.com
++    - yclients.ru
++    - navse360.ru
++    - dikidi.ru
++    - dikidi.net
++    - beautypro.ru
++    - vk.com
++    - vk.ru
++    - t.me
++    - telegram.me
++    - wa.me
++    - whatsapp.com
++    - max.ru
++    - instagram.com
++    - facebook.com
++    - ok.ru
++    - youtube.com
++    - youtu.be
++    - tiktok.com
++    - 2gis.ru
++    - flamp.ru
++    - yandex.ru
++    - ya.ru
++    - google.com
++    - goo.gl
++    - zoon.ru
++    - prodoctorov.ru
++    - napopravku.ru
++    - docdoc.ru
++    - sberhealth.ru
++    - yell.ru
++    - otzovik.com
++    - avito.ru
++    - youla.ru
++    - taplink.cc
++    - linktr.ee
++    - link.2gis.ru
++    - rubri.co
++    - mydash.ru
++    - spr.ru
++    - orgpage.ru
++    - orgportal.ru
++    - wikimapia.org
++    - wikipedia.org
++    - tripadvisor.ru
++    - tripadvisor.com
++    - hh.ru
++    - rabota.ru
++    - dzen.ru
++    - mail.ru
++    - livejournal.com
++    - pinterest.com
++    - tumblr.com
++    - viber.com
++    - telegram.org
++    - medportal.ru
++    - kp.ru
++    - ria.ru
++    - rbc.ru
++    - whocalls.me
++    - spravportal.ru
++    - zvonili.com
++    - kto-zvonil.com
++    - phonebook.ru
++    - telpoisk.ru
++    - nums.ru
++
++# storage v2 до приёмки: своя БД и свой каталог экспорта (эталонные
++# parser/data/scraper.db и parser/data/export не трогаются).
++storage:
++  db: ../data/v2.db
++  export_dir: ../data/export-v2
++  raw_jsonl: true # v1-поле, в v2 игнорируется с предупреждением
++
++# Секция v1: в v2 браузера нет, игнорируется с предупреждением.
++browser:
++  fallback: true
++  headless: true
++  profile_dir: data/browser
++  binary: ""
++  timeout_ms: 45000
++
++matching:
++  coord_meters: 40
++  name_threshold: 0.8
++
++# Секция v1: Telegram в v2 отсутствует, игнорируется с предупреждением.
++telegram:
++  delay_ms: 1200
++
++user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+diff --git a/parser/v2/internal/config/acceptance_test.go b/parser/v2/internal/config/acceptance_test.go
+new file mode 100644
+index 0000000..e2542a2
+--- /dev/null
++++ b/parser/v2/internal/config/acceptance_test.go
+@@ -0,0 +1,54 @@
++package config
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++// TestAcceptanceConfigLoads проверяет конфиг приёмки config.acceptance.yaml:
++// урезанный прогон (2 района, 3 страницы, пороги как в основном конфиге,
++// оба источника, verify до 100 проверок за прогон). Файл лежит рядом с
++// config.yaml, путь строится так же — относительно каталога internal/config.
++func TestAcceptanceConfigLoads(t *testing.T) {
++	path := filepath.Join("..", "..", "config.acceptance.yaml")
++	cfg, _, err := Load(path)
++	if err != nil {
++		t.Fatalf("Load(%q): %v", path, err)
++	}
++
++	// Районы: только два — Вахитовский и Приволжский.
++	if len(cfg.Districts) != 2 {
++		t.Fatalf("len(Districts) = %d, ожидалось 2", len(cfg.Districts))
++	}
++	if cfg.Districts[0] != "Вахитовский" || cfg.Districts[1] != "Приволжский" {
++		t.Errorf("Districts = %v, ожидалось [Вахитовский Приволжский]", cfg.Districts)
++	}
++
++	// Фильтры: 3 страницы, пороги отзывов/рейтинга — как в основном конфиге.
++	if cfg.Filters.MaxPages != 3 {
++		t.Errorf("Filters.MaxPages = %d, ожидалось 3", cfg.Filters.MaxPages)
++	}
++	if cfg.Filters.MinReviews != 50 {
++		t.Errorf("Filters.MinReviews = %d, ожидалось 50", cfg.Filters.MinReviews)
++	}
++	if cfg.Filters.MinRating != 4.0 {
++		t.Errorf("Filters.MinRating = %v, ожидалось 4.0", cfg.Filters.MinRating)
++	}
++
++	// Оба источника включены.
++	if !cfg.Sources.Yandex || !cfg.Sources.Twogis {
++		t.Errorf("Sources = %+v, ожидались оба источника включёнными", cfg.Sources)
++	}
++
++	// Verify включён, до 100 проверок за прогон.
++	if !cfg.Verify.Enabled || cfg.Verify.MaxPerRun != 100 {
++		t.Errorf("Verify = %+v, ожидалось {Enabled:true MaxPerRun:100}", cfg.Verify)
++	}
++
++	// score_path резолвится Load относительно каталога конфига; итоговый
++	// файл — репозиторный score.yaml — обязан существовать.
++	if _, err := os.Stat(cfg.ScorePath); err != nil {
++		t.Errorf("ScorePath %q недоступен: %v", cfg.ScorePath, err)
++	}
++}
+diff --git a/parser/v2/internal/normalize/refdb_test.go b/parser/v2/internal/normalize/refdb_test.go
+new file mode 100644
+index 0000000..b87cbd2
+--- /dev/null
++++ b/parser/v2/internal/normalize/refdb_test.go
+@@ -0,0 +1,114 @@
++package normalize
++
++import (
++	"database/sql"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	_ "modernc.org/sqlite"
++)
++
++// TestReferenceDBFingerprintParity сверяет формулы отпечатков с эталонной
++// БД лидов (§12a/§12b/R4):
++//
++//   - v1-формула (FingerprintV1) должна совпадать с эталоном на всех строках,
++//     первый телефон берётся «как есть» — до первой запятой phone (§12a);
++//   - v2-канонизация R4 (Fingerprint) расходится с эталоном ровно на
++//     49 строках — это многотелефонные записи (§12b);
++//   - для многотелефонных записей ключ инвариантен к порядку телефонов
++//     (R4: минимум по нормализованным номерам).
++//
++// БД задаётся переменной окружения PARSER_REF_DB, открывается read-only.
++// Без переменной тест пропускается (эталон не часть репозитория).
++func TestReferenceDBFingerprintParity(t *testing.T) {
++	dbPath := os.Getenv("PARSER_REF_DB")
++	if dbPath == "" {
++		t.Skip("PARSER_REF_DB не задан")
++	}
++
++	dsn := "file:" + filepath.ToSlash(dbPath) + "?mode=ro"
++	db, err := sql.Open("sqlite", dsn)
++	if err != nil {
++		t.Fatalf("sql.Open(%q): %v", dsn, err)
++	}
++	defer db.Close()
++
++	rows, err := db.Query("SELECT name, address, phone, fingerprint FROM leads")
++	if err != nil {
++		t.Fatalf("запрос к эталонной БД: %v", err)
++	}
++	defer rows.Close()
++
++	var (
++		total, mismatchesV1, divergedV2, multi int
++		firstMismatchesV1                      []string // диагностика: не больше 5
++		firstDivergedV2                        []string
++	)
++	for rows.Next() {
++		var name, address, phone, want string
++		if err := rows.Scan(&name, &address, &phone, &want); err != nil {
++			t.Fatalf("Scan: %v", err)
++		}
++		total++
++
++		parts := strings.Split(phone, ",")
++		first := parts[0] // v1: строка до первой запятой, как есть, без Trim (§12a)
++
++		if got := FingerprintV1(name, address, first); got != want {
++			mismatchesV1++
++			if len(firstMismatchesV1) < 5 {
++				firstMismatchesV1 = append(firstMismatchesV1,
++					name+" | phone="+phone+" | эталон="+want+" | v1="+got)
++			}
++		}
++
++		got2 := Fingerprint(name, address, parts)
++		if got2 != want {
++			divergedV2++
++			if len(firstDivergedV2) < 5 {
++				firstDivergedV2 = append(firstDivergedV2,
++					name+" | phone="+phone+" | эталон="+want+" | v2="+got2)
++			}
++		}
++
++		// Инвариант R4: перестановка телефонов не меняет ключ.
++		if len(parts) >= 2 {
++			multi++
++			rev := make([]string, len(parts))
++			for i, p := range parts {
++				rev[len(parts)-1-i] = p
++			}
++			if got := Fingerprint(name, address, rev); got != got2 {
++				t.Errorf("R4 нарушен на %q (phone=%q): reverse даёт %q, прямой порядок %q",
++					name, phone, got, got2)
++			}
++		}
++	}
++	if err := rows.Err(); err != nil {
++		t.Fatalf("итерация по эталонной БД: %v", err)
++	}
++
++	for _, m := range firstMismatchesV1 {
++		t.Errorf("v1-расхождение: %s", m)
++	}
++	for _, m := range firstDivergedV2 {
++		// 49 расхождений v2 — ожидаемое отклонение §12b/R4, не дефект:
++		// диагностика в лог, падение — только по счётчику ниже.
++		t.Logf("v2-расхождение: %s", m)
++	}
++
++	t.Logf("проверено %d, расхождений v1 %d, расхождений v2 %d, многотелефонных %d",
++		total, mismatchesV1, divergedV2, multi)
++
++	if total != 11528 {
++		t.Fatalf("проверено %d строк, ожидалось 11528 — эталонная БД не та?", total)
++	}
++	if mismatchesV1 != 0 {
++		t.Errorf("расхождений v1 %d, ожидалось 0 (§12a)", mismatchesV1)
++	}
++	if divergedV2 != 49 {
++		t.Errorf("расхождений v2 %d, ожидалось 49 (§12b: многотелефонные записи)", divergedV2)
++	}
++}

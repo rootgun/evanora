@@ -1,0 +1,6 @@
+ parser/v2/internal/config/config.go      |  14 +-
+ parser/v2/internal/config/config_test.go |  32 +++-
+ parser/v2/internal/fetch/fetch.go        |  36 ++++-
+ parser/v2/internal/fetch/robots.go       | 152 ++++++++++++++++++
+ parser/v2/internal/fetch/robots_test.go  | 262 +++++++++++++++++++++++++++++++
+ 5 files changed, 484 insertions(+), 12 deletions(-)

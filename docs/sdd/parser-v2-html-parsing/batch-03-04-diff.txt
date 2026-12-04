@@ -1,0 +1,656 @@
+diff --git a/parser/v2/internal/sources/sources.go b/parser/v2/internal/sources/sources.go
+new file mode 100644
+index 0000000..f720833
+--- /dev/null
++++ b/parser/v2/internal/sources/sources.go
+@@ -0,0 +1,11 @@
++// Package sources — общий контракт источников v2: sentinel-ошибки, по
++// которым Ф4 различает исходы fetch. Пакет чистый, I/O нет.
++package sources
++
++import "errors"
++
++// ErrBlocked — страница анти-бота (маркеры Яндекса: unusual traffic,
++// are you a robot, подтвердите, что вы не робот; RECON §4). Источники
++// возвращают её вместо разбора страницы; вызывающий код сверяется через
++// errors.Is (контракт Ф4).
++var ErrBlocked = errors.New("sources: анти-бот страница")
+diff --git a/parser/v2/internal/sources/yandex/detail.go b/parser/v2/internal/sources/yandex/detail.go
+new file mode 100644
+index 0000000..9f491a5
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/detail.go
+@@ -0,0 +1,91 @@
++// Файл detail.go — разбор карточки организации Яндекс.Карт (Ф3, Task 4).
++// Регэкспы — ФАКТ бинарника v1 (RECON §4), дословно; захваты сырые
++// (JSON-эскейпы не разворачиваются — тот же выбор, что в cardjson, живая
++// сверка Ф7). Функции чистые: I/O нет, сеть (fetch) — Ф4.
++
++package yandex
++
++import (
++	"regexp"
++	"time"
++
++	"evanora/parser/v2/internal/sources"
++	"evanora/parser/v2/internal/sources/cardjson"
++)
++
++// Регэкспы карточки — ФАКТ v1 (RECON §4), дословно.
++var (
++	// phoneValueRe — значение «value» внутри блока phones.
++	phoneValueRe = regexp.MustCompile(`"value"\s*:\s*"([^"]+)"`)
++	// telHrefRe — телефон из ссылки tel:.
++	telHrefRe = regexp.MustCompile(`href="tel:([^"]+)"`)
++	// siteURLRe — первое совпадение поля "url" с http(s)-ссылкой.
++	siteURLRe = regexp.MustCompile(`"url"\s*:\s*"(https?://[^"]+)"`)
++)
++
++// Detail — поля карточки организации Яндекс.Карт (RECON §4).
++type Detail struct {
++	Rating  float64 // блок reviews: general_rating
++	Reviews int     // блок reviews: general_review_count
++	Address string  // поле address, сырой захват (cardjson.Address)
++	// Phones — сырые строки телефонов: «value» из phones-блока, затем
++	// tel:-href; нормализация телефонов — конвейер (Ф6).
++	Phones []string
++	// URLs — массив urls карточки (cardjson.URLList).
++	URLs []string
++	// SiteURL — первое совпадение поля "url" с http(s)-ссылкой.
++	SiteURL string
++	// LastReviewAt — дата последнего отзыва: в Ф3 всегда nil (RECON §4
++	// поле не документирует, бриф §Task 4).
++	LastReviewAt *time.Time
++	// BranchCount — число филиалов: в Ф3 всегда nil (из карточки Яндекса
++	// не определяется, бриф §Task 4).
++	BranchCount *int
++}
++
++// ParseDetail разбирает страницу карточки организации (RECON §4). Анти-бот
++// страница → sources.ErrBlocked (проверка до разбора). JSON-блоков нет →
++// нулевой Detail и nil error.
++func ParseDetail(pageHTML string) (Detail, error) {
++	if blocked(pageHTML) {
++		return Detail{}, sources.ErrBlocked
++	}
++	var d Detail
++	if rating, reviews, ok := cardjson.ReviewsBlock(pageHTML); ok {
++		d.Rating, d.Reviews = rating, reviews
++	}
++	d.Address = cardjson.Address(pageHTML)
++	d.Phones = phonesOf(pageHTML)
++	d.URLs = cardjson.URLList(pageHTML)
++	if m := siteURLRe.FindStringSubmatch(pageHTML); m != nil {
++		d.SiteURL = m[1]
++	}
++	// LastReviewAt/BranchCount в Ф3 не заполняются — всегда nil
++	// (см. doc-комментарий полей).
++	return d, nil
++}
++
++// phonesOf собирает телефоны карточки: сначала значения «value» из
++// phones-блока (cardjson.PhonesBlock), затем tel:-href со всей страницы,
++// в порядке первого вхождения. Строки сырые, дубликаты по точному сравнению
++// строк выбрасываются; телефонов нет → nil.
++func phonesOf(pageHTML string) []string {
++	var phones []string
++	seen := make(map[string]struct{})
++	add := func(raw string) {
++		if _, dup := seen[raw]; dup {
++			return
++		}
++		seen[raw] = struct{}{}
++		phones = append(phones, raw)
++	}
++	if block, ok := cardjson.PhonesBlock(pageHTML); ok {
++		for _, m := range phoneValueRe.FindAllStringSubmatch(block, -1) {
++			add(m[1])
++		}
++	}
++	for _, m := range telHrefRe.FindAllStringSubmatch(pageHTML, -1) {
++		add(m[1])
++	}
++	return phones
++}
+diff --git a/parser/v2/internal/sources/yandex/parse.go b/parser/v2/internal/sources/yandex/parse.go
+new file mode 100644
+index 0000000..63ba869
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/parse.go
+@@ -0,0 +1,197 @@
++// Файл parse.go — разбор страницы списка Яндекс.Карт (Ф3, Task 3).
++// Селекторы — ФАКТ бинарника v1 (RECON §4), взяты дословно. Функции чистые:
++// I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
++
++package yandex
++
++import (
++	"regexp"
++	"strconv"
++	"strings"
++
++	"evanora/parser/v2/internal/normalize"
++	"evanora/parser/v2/internal/sources"
++	"evanora/parser/v2/internal/sources/dom"
++	"golang.org/x/net/html"
++)
++
++// Селекторы списка — ФАКТ v1 (RECON §4). Селектор .business-verified-badge
++// тоже известен (бейдж верификации), но поле под него в ListItem НЕ заводится:
++// бейдж не сохраняется (бриф §Task 3).
++const (
++	snippetClass   = "search-snippet-view"                     // сниппет списка
++	snippetObject  = "search-list-item"                        // значение data-object
++	snippetObjAttr = "data-object"                             // атрибут-маркер сниппета
++	snippetIDAttr  = "data-id"                                 // идентификатор сниппета
++	coordsAttr     = "data-coordinates"                        // координаты "lat,lon"
++	titleClass     = "search-business-snippet-view__title"     // имя
++	addressClass   = "search-business-snippet-view__address"   // адрес
++	ratingClass    = "business-rating-badge-view__rating-text" // рейтинг
++	reviewsClass   = "business-rating-with-text-view__count"   // число отзывов
++	categoryClass  = "search-business-snippet-view__category"  // рубрики
++	overlayTag     = "a"                                       // ссылка на карточку
++	overlayClass   = "link-overlay"
++	overlayPrefix  = "/maps/org/" // карточный href начинается с него
++	yandexBase     = "https://yandex.ru"
++)
++
++// blockedMarkers — маркеры анти-бот страницы Яндекса (RECON §4); проверяются
++// строковым вхождением до любого разбора.
++var blockedMarkers = []string{
++	"unusual traffic",
++	"are you a robot",
++	"подтвердите, что вы не робот",
++}
++
++// digitsRe — первая последовательность цифр (число отзывов, RECON §4).
++var digitsRe = regexp.MustCompile(`\d+`)
++
++// ListItem — строка списка организаций Яндекс.Карт (RECON §4).
++type ListItem struct {
++	SourceID string // attr data-id
++	Name     string
++	Address  string
++	Lat, Lon float64 // attr data-coordinates "lat,lon"; нет → 0,0
++	Rating   float64
++	Reviews  int
++	Rubrics  []string
++	CardURL  string
++}
++
++// blocked проверяет наличие любого маркера анти-бота в HTML.
++func blocked(pageHTML string) bool {
++	for _, m := range blockedMarkers {
++		if strings.Contains(pageHTML, m) {
++			return true
++		}
++	}
++	return false
++}
++
++// ParseList разбирает страницу списка Яндекс.Карт (RECON §4). Анти-бот
++// страница → sources.ErrBlocked (проверка до разбора). Сниппетов нет или
++// HTML мусорный → пустой список и nil error: мусорный HTML html.Parse чинит
++// сам, ошибкой это не считается.
++func ParseList(pageHTML string) ([]ListItem, error) {
++	if blocked(pageHTML) {
++		return nil, sources.ErrBlocked
++	}
++	root, err := dom.Parse(pageHTML)
++	if err != nil {
++		return nil, err
++	}
++	snippets := dom.FindAll(root, func(n *html.Node) bool {
++		return n.Type == html.ElementNode && n.Data == "li" &&
++			dom.HasClass(n, snippetClass) &&
++			dom.Attr(n, snippetObjAttr) == snippetObject
++	})
++	items := make([]ListItem, 0, len(snippets))
++	for _, sn := range snippets {
++		id := dom.Attr(sn, snippetIDAttr)
++		if id == "" {
++			continue // сниппет без data-id пропускается
++		}
++		it := ListItem{SourceID: id}
++		it.Name = firstClassText(sn, titleClass)
++		it.Address = firstClassText(sn, addressClass)
++		it.Rating = ratingOf(sn)
++		it.Reviews = reviewsOf(sn)
++		it.Rubrics = rubricsOf(sn)
++		it.Lat, it.Lon = parseCoordinates(dom.Attr(sn, coordsAttr))
++		it.CardURL = cardURLOf(sn)
++		items = append(items, it)
++	}
++	return items, nil
++}
++
++// withClass — предикат: элемент, у которого в class есть точное слово class.
++// Вызывается только на реальных узлах дерева (nil не проходит).
++func withClass(class string) func(*html.Node) bool {
++	return func(n *html.Node) bool {
++		return n.Type == html.ElementNode && dom.HasClass(n, class)
++	}
++}
++
++// firstClassText — текст первого потомка с классом class после
++// normalize.Clean; потомка нет → пустая строка.
++func firstClassText(root *html.Node, class string) string {
++	n := dom.FindFirst(root, withClass(class))
++	if n == nil {
++		return ""
++	}
++	return normalize.Clean(dom.Text(n))
++}
++
++// ratingOf — рейтинг из текста элемента ratingClass: запятая → точка,
++// ParseFloat; элемента нет или число не парсится → 0.
++func ratingOf(snippet *html.Node) float64 {
++	n := dom.FindFirst(snippet, withClass(ratingClass))
++	if n == nil {
++		return 0
++	}
++	raw := strings.ReplaceAll(normalize.Clean(dom.Text(n)), ",", ".")
++	r, err := strconv.ParseFloat(raw, 64)
++	if err != nil {
++		return 0
++	}
++	return r
++}
++
++// reviewsOf — число отзывов: первая последовательность цифр в тексте
++// элемента reviewsClass; элемента или цифр нет → 0.
++func reviewsOf(snippet *html.Node) int {
++	n := dom.FindFirst(snippet, withClass(reviewsClass))
++	if n == nil {
++		return 0
++	}
++	if m := digitsRe.FindString(normalize.Clean(dom.Text(n))); m != "" {
++		if v, err := strconv.Atoi(m); err == nil {
++			return v
++		}
++	}
++	return 0
++}
++
++// rubricsOf — тексты (Clean) всех потомков categoryClass в порядке документа.
++func rubricsOf(snippet *html.Node) []string {
++	nodes := dom.FindAll(snippet, withClass(categoryClass))
++	rubrics := make([]string, 0, len(nodes))
++	for _, n := range nodes {
++		rubrics = append(rubrics, normalize.Clean(dom.Text(n)))
++	}
++	return rubrics
++}
++
++// parseCoordinates разбирает значение атрибута data-coordinates "lat,lon";
++// значения нет или части не парсятся → 0,0.
++func parseCoordinates(s string) (lat, lon float64) {
++	parts := strings.Split(s, ",")
++	if len(parts) != 2 {
++		return 0, 0
++	}
++	var err error
++	lat, err = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
++	if err != nil {
++		return 0, 0
++	}
++	lon, err = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
++	if err != nil {
++		return 0, 0
++	}
++	return lat, lon
++}
++
++// cardURLOf — href первой ссылки overlayClass: карточный href с префиксом
++// overlayPrefix дополняется базой Яндекса, иначе берётся как есть; ссылки
++// нет → пустая строка.
++func cardURLOf(snippet *html.Node) string {
++	a := dom.FindFirst(snippet, dom.WithTagClass(overlayTag, overlayClass))
++	if a == nil {
++		return ""
++	}
++	href := dom.Attr(a, "href")
++	if strings.HasPrefix(href, overlayPrefix) {
++		return yandexBase + href
++	}
++	return href
++}
+diff --git a/parser/v2/internal/sources/yandex/parse_test.go b/parser/v2/internal/sources/yandex/parse_test.go
+new file mode 100644
+index 0000000..cd11ffd
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/parse_test.go
+@@ -0,0 +1,224 @@
++package yandex
++
++import (
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"evanora/parser/v2/internal/sources"
++)
++
++// Тестовые значения — бриф Ф3 Tasks 3+4: фикстуры синтетические, в testdata,
++// без сети и эталонных файлов v1.
++
++// readFixture читает HTML-фикстуру из testdata.
++func readFixture(t *testing.T, name string) string {
++	t.Helper()
++	b, err := os.ReadFile(filepath.Join("testdata", name))
++	if err != nil {
++		t.Fatalf("фикстура %s не читается: %v", name, err)
++	}
++	return string(b)
++}
++
++// TestParseList — полный разбор списка (бриф §Task 3): два сниппета с
++// data-id, сниппет без data-id пропускается; все поля items[0] и items[1]
++// сверяются с ожиданиями брифа дословно.
++func TestParseList(t *testing.T) {
++	items, err := ParseList(readFixture(t, "list.html"))
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 2 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (сниппет без data-id пропускается)", len(items))
++	}
++
++	it := items[0]
++	if it.SourceID != "yndx-001" {
++		t.Errorf("items[0].SourceID = %q, ожидается %q", it.SourceID, "yndx-001")
++	}
++	if it.Name != "Барбершоп Шоколад" {
++		t.Errorf("items[0].Name = %q, ожидается %q", it.Name, "Барбершоп Шоколад")
++	}
++	if it.Address != "ул. Салиха Батыева, 17" {
++		t.Errorf("items[0].Address = %q, ожидается %q", it.Address, "ул. Салиха Батыева, 17")
++	}
++	if it.Lat != 55.8721 || it.Lon != 49.1082 {
++		t.Errorf("items[0].Lat/Lon = %v/%v, ожидается 55.8721/49.1082", it.Lat, it.Lon)
++	}
++	if it.Rating != 4.8 {
++		t.Errorf("items[0].Rating = %v, ожидается 4.8", it.Rating)
++	}
++	if it.Reviews != 59 {
++		t.Errorf("items[0].Reviews = %d, ожидается 59", it.Reviews)
++	}
++	if len(it.Rubrics) != 2 || it.Rubrics[0] != "Барбершоп" || it.Rubrics[1] != "Салон красоты" {
++		t.Errorf("items[0].Rubrics = %q, ожидается [Барбершоп Салон красоты]", it.Rubrics)
++	}
++	if it.CardURL != "https://yandex.ru/maps/org/barbershop_shokolad/123/" {
++		t.Errorf("items[0].CardURL = %q, ожидается %q",
++			it.CardURL, "https://yandex.ru/maps/org/barbershop_shokolad/123/")
++	}
++
++	it = items[1]
++	if it.SourceID != "yndx-002" {
++		t.Errorf("items[1].SourceID = %q, ожидается %q", it.SourceID, "yndx-002")
++	}
++	if it.Name != "Маникюрная студия Аймеди" {
++		t.Errorf("items[1].Name = %q, ожидается %q", it.Name, "Маникюрная студия Аймеди")
++	}
++	if it.Address != "" {
++		t.Errorf("items[1].Address = %q, ожидается пустая строка", it.Address)
++	}
++	if it.Rating != 0 || it.Reviews != 0 {
++		t.Errorf("items[1].Rating/Reviews = %v/%d, ожидается 0/0", it.Rating, it.Reviews)
++	}
++	if len(it.Rubrics) != 0 {
++		t.Errorf("items[1].Rubrics = %q, ожидается пустой список", it.Rubrics)
++	}
++	if it.Lat != 0 || it.Lon != 0 {
++		t.Errorf("items[1].Lat/Lon = %v/%v, ожидается 0/0", it.Lat, it.Lon)
++	}
++	if it.CardURL != "" {
++		t.Errorf("items[1].CardURL = %q, ожидается пустая строка", it.CardURL)
++	}
++}
++
++// TestParseListBlocked — анти-бот страница → sources.ErrBlocked до разбора
++// (бриф §Task 3): сверка через errors.Is (контракт Ф4).
++func TestParseListBlocked(t *testing.T) {
++	items, err := ParseList(readFixture(t, "list_blocked.html"))
++	if !errors.Is(err, sources.ErrBlocked) {
++		t.Fatalf("ParseList(list_blocked): err = %v, ожидается sources.ErrBlocked", err)
++	}
++	if len(items) != 0 {
++		t.Errorf("ParseList(list_blocked): len(items) = %d, ожидается 0", len(items))
++	}
++}
++
++// TestParseListEmpty — пустая и мусорная страницы: 0 items, nil error
++// (НЕ ErrBlocked) (бриф §Task 3).
++func TestParseListEmpty(t *testing.T) {
++	for _, page := range []string{"", "<div>нет сниппетов</div>"} {
++		items, err := ParseList(page)
++		if err != nil {
++			t.Errorf("ParseList(%q): err = %v, ожидается nil", page, err)
++		}
++		if len(items) != 0 {
++			t.Errorf("ParseList(%q): len(items) = %d, ожидается 0", page, len(items))
++		}
++	}
++}
++
++// TestParseListFormats — форматные варианты полей списка (бриф §Task 3):
++// рейтинг с запятой → ParseFloat после замены на точку; число отзывов —
++// первая последовательность цифр в тексте.
++func TestParseListFormats(t *testing.T) {
++	page := `<html><body><ul>
++<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-010" data-coordinates="55.1,49.2">
++  <div class="search-business-snippet-view__title">Салон Пример</div>
++  <div class="business-rating-badge-view__rating-text">4,7</div>
++  <div class="business-rating-with-text-view__count">Отзывов: 132</div>
++</li>
++</ul></body></html>`
++	items, err := ParseList(page)
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 1 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
++	}
++	if items[0].Rating != 4.7 {
++		t.Errorf("Rating = %v, ожидается 4.7 (запятая → точка)", items[0].Rating)
++	}
++	if items[0].Reviews != 132 {
++		t.Errorf("Reviews = %d, ожидается 132 (первая последовательность цифр)", items[0].Reviews)
++	}
++}
++
++// TestParseDetail — полный разбор карточки (бриф §Task 4): все поля сверяются
++// с ожиданиями брифа дословно; LastReviewAt/BranchCount в Ф3 всегда nil.
++func TestParseDetail(t *testing.T) {
++	d, err := ParseDetail(readFixture(t, "detail.html"))
++	if err != nil {
++		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
++	}
++	if d.Rating != 4.8 {
++		t.Errorf("Rating = %v, ожидается 4.8", d.Rating)
++	}
++	if d.Reviews != 59 {
++		t.Errorf("Reviews = %d, ожидается 59", d.Reviews)
++	}
++	if d.Address != "ул. Салиха Батыева, 17" {
++		t.Errorf("Address = %q, ожидается %q", d.Address, "ул. Салиха Батыева, 17")
++	}
++	wantPhones := []string{"+7 (917) 234-93-13", "+78432911016"}
++	if len(d.Phones) != len(wantPhones) {
++		t.Fatalf("Phones = %q, ожидается %q (JSON-значения, затем tel:-href)", d.Phones, wantPhones)
++	}
++	for i, p := range wantPhones {
++		if d.Phones[i] != p {
++			t.Errorf("Phones[%d] = %q, ожидается %q", i, d.Phones[i], p)
++		}
++	}
++	wantURLs := []string{"https://vk.com/shokolad", "https://shokolad-kzn.ru", "https://2gis.ru/shokolad"}
++	if len(d.URLs) != len(wantURLs) {
++		t.Fatalf("URLs = %q, ожидается %q", d.URLs, wantURLs)
++	}
++	for i, u := range wantURLs {
++		if d.URLs[i] != u {
++			t.Errorf("URLs[%d] = %q, ожидается %q", i, d.URLs[i], u)
++		}
++	}
++	if d.SiteURL != "https://shokolad-kzn.ru" {
++		t.Errorf("SiteURL = %q, ожидается %q", d.SiteURL, "https://shokolad-kzn.ru")
++	}
++	if d.LastReviewAt != nil {
++		t.Errorf("LastReviewAt = %v, ожидается nil (Ф3: поле всегда nil)", *d.LastReviewAt)
++	}
++	if d.BranchCount != nil {
++		t.Errorf("BranchCount = %v, ожидается nil (Ф3: поле всегда nil)", *d.BranchCount)
++	}
++}
++
++// TestParseDetailBlocked — анти-бот страница → sources.ErrBlocked до разбора
++// (бриф §Task 4).
++func TestParseDetailBlocked(t *testing.T) {
++	d, err := ParseDetail(readFixture(t, "detail_blocked.html"))
++	if !errors.Is(err, sources.ErrBlocked) {
++		t.Fatalf("ParseDetail(detail_blocked): err = %v, ожидается sources.ErrBlocked", err)
++	}
++	if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
++		len(d.Phones) != 0 || len(d.URLs) != 0 ||
++		d.LastReviewAt != nil || d.BranchCount != nil {
++		t.Errorf("ParseDetail(detail_blocked): Detail = %+v, ожидается нулевой", d)
++	}
++}
++
++// TestParseDetailNoJSON — страница без JSON-блоков → нулевой Detail, nil
++// error (бриф §Task 4).
++func TestParseDetailNoJSON(t *testing.T) {
++	d, err := ParseDetail("<html><body><h1>Карточка организации</h1></body></html>")
++	if err != nil {
++		t.Fatalf("ParseDetail: err = %v, ожидается nil", err)
++	}
++	if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
++		len(d.Phones) != 0 || len(d.URLs) != 0 ||
++		d.LastReviewAt != nil || d.BranchCount != nil {
++		t.Errorf("ParseDetail: Detail = %+v, ожидается нулевой", d)
++	}
++}
++
++// TestParseDetailPhonesDedup — телефоны без дубликатов по СЫРОМУ сравнению:
++// значение «value» и tel:-href совпали → остаётся один элемент (бриф §Task 4).
++func TestParseDetailPhonesDedup(t *testing.T) {
++	page := `{"phones":[{"value":"+78432911016"}]}<a href="tel:+78432911016"></a>`
++	d, err := ParseDetail(page)
++	if err != nil {
++		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
++	}
++	if len(d.Phones) != 1 || d.Phones[0] != "+78432911016" {
++		t.Errorf("Phones = %q, ожидается [+78432911016] (один элемент)", d.Phones)
++	}
++}
+diff --git a/parser/v2/internal/sources/yandex/testdata/detail.html b/parser/v2/internal/sources/yandex/testdata/detail.html
+new file mode 100644
+index 0000000..c78e969
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/testdata/detail.html
+@@ -0,0 +1,18 @@
++<!DOCTYPE html>
++<html>
++<head><meta charset="utf-8"><title>Барбершоп Шоколад — Яндекс.Карты</title></head>
++<body>
++<div class="org-page">
++<script type="application/json" id="yandex-app-state">
++{"reviews":{"general_rating":4.8,"general_review_count":59,"general_review_count_with_stars":3},
++ "address":"ул. Салиха Батыева, 17",
++ "phones":[{"value":"+7 (917) 234-93-13"}],
++ "urls":["https://vk.com/shokolad","https://shokolad-kzn.ru","https://2gis.ru/shokolad"],
++ "url":"https://shokolad-kzn.ru"}
++</script>
++<div class="business-card">
++  <a class="link" href="tel:+78432911016">+7 (843) 291-10-16</a>
++</div>
++</div>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/yandex/testdata/detail_blocked.html b/parser/v2/internal/sources/yandex/testdata/detail_blocked.html
+new file mode 100644
+index 0000000..960714b
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/testdata/detail_blocked.html
+@@ -0,0 +1,9 @@
++<!DOCTYPE html>
++<html>
++<head><meta charset="utf-8"><title>Ой!</title></head>
++<body>
++<div class="error-page">
++<p>Our systems have detected unusual traffic from your computer network.</p>
++</div>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/yandex/testdata/list.html b/parser/v2/internal/sources/yandex/testdata/list.html
+new file mode 100644
+index 0000000..a44e6e2
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/testdata/list.html
+@@ -0,0 +1,27 @@
++<!DOCTYPE html>
++<html>
++<head><meta charset="utf-8"><title>Список организаций — Яндекс.Карты</title></head>
++<body>
++<div class="serp-list">
++
++<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-001" data-coordinates="55.8721,49.1082">
++  <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
++  <div class="search-business-snippet-view__address">ул. Салиха Батыева, 17</div>
++  <div class="business-rating-badge-view__rating-text">4.8</div>
++  <div class="business-rating-with-text-view__count">59</div>
++  <div class="search-business-snippet-view__category">Барбершоп</div>
++  <div class="search-business-snippet-view__category">Салон красоты</div>
++  <a class="link-overlay" href="/maps/org/barbershop_shokolad/123/"></a>
++</li>
++
++<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-002">
++  <div class="search-business-snippet-view__title">Маникюрная студия Аймеди</div>
++</li>
++
++<li class="search-snippet-view" data-object="search-list-item">
++  <div class="search-business-snippet-view__title">Сниппет без идентификатора</div>
++</li>
++
++</div>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/yandex/testdata/list_blocked.html b/parser/v2/internal/sources/yandex/testdata/list_blocked.html
+new file mode 100644
+index 0000000..68ddbae
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/testdata/list_blocked.html
+@@ -0,0 +1,10 @@
++<!DOCTYPE html>
++<html>
++<head><meta charset="utf-8"><title>Доступ ограничен — Яндекс</title></head>
++<body>
++<div class="error-page">
++<h1>Ой!</h1>
++<p>подтвердите, что вы не робот</p>
++</div>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/yandex/yandex.go b/parser/v2/internal/sources/yandex/yandex.go
+index 687fe41..6de19c7 100644
+--- a/parser/v2/internal/sources/yandex/yandex.go
++++ b/parser/v2/internal/sources/yandex/yandex.go
+@@ -1,13 +1,13 @@
+-// Package yandex — источник Яндекс.Карты v2: URL-шаблоны и форматы джобов.
+-// Пакет чистый: только сборка строк, сети (fetch, Ф4) и парсинг HTML
+-// (ParseList/ParseDetail, Ф3) здесь нет.
++// Package yandex — источник Яндекс.Карты v2: URL-шаблоны, форматы джобов
++// и разбор HTML-страниц (ParseList/ParseDetail, Ф3 — parse.go/detail.go).
++// Пакет чистый: I/O нет, сеть (fetch) — Ф4.
+ //
+ // Шаблоны — ФАКТ v1 (V2-SPEC §2, RECON §4):
+ //
+ //	list   https://yandex.ru/maps/{region}/{city_slug}/search/{query}/?page={n}
+ //	detail https://yandex.ru/maps/org/{slug}/{id}/
+ //
+ // Кодирование query — url.QueryEscape (выбор v2; в эталоне v1 запросы уже
+ // приходят в URL-encoded виде, escape-набор совместим). Районные джобы (R6):
+ // район входит только в query, в orgs/leads не пишется (R10).
+ package yandex

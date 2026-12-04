@@ -1,0 +1,479 @@
+diff --git a/docs/PARITY.md b/docs/PARITY.md
+index 3d2972f..0bc40bb 100644
+--- a/docs/PARITY.md
++++ b/docs/PARITY.md
+@@ -1,38 +1,38 @@
+ # PARITY.md — реестр осознанных отклонений парсера v2 от v1
+ 
+ Реестр ведёт живые отклонения парсера v2 от эталона v1 и пополняется по фазам. Сверка на живых страницах — Ф7. Решения человека хранятся в `docs/DECISIONS.md` (R1–R14 подтверждены 2026-12-01).
+ 
+ Правило реестра: у каждого пункта фиксируются суть отклонения, причина (решение человека с датой и номером R, либо «не восстановлено», либо «выбор v2»), место фиксации (R-номер, параграф RECON, леджер фазы) и способ закрытия (Ф7 живая сверка или решение Ф5). Отклонение без записи в реестре считается дефектом, а не паритетом.
+ 
+ ## 1. Формулы
+ 
+ - **R2 — score = value = solvency строго по `score.yaml`.** Формула score v1 не восстановлена: функции finalizeRun/handleDetail не дизассемблированы (RECON §14); бинарник в остальном разобран статически. Пороги tier берутся из `score.yaml.thresholds` — A ≥ 60, B [45, 60), C < 45 или без телефона, то есть work 60 / queue 45 вместо v1 70 / 45. Причина: решение человека R2 (2026-12-01). Зафиксировано: R2, `score.yaml`. Закрывается: Ф7 сравнением покрытия по tier.
+ - **R4 — fingerprint по `sortedPhones[0]`.** Ключом служит лексикографический минимум нормализованных телефонов вместо «первого телефона источника» в v1. Ожидаемое расхождение — **49/11528** лидов эталона. Причина: решение человека R4 (2026-12-01) — стабильность ключа при смене порядка телефонов источником. Зафиксировано: R4, тест-фикстура числа — в спеке §12b. Закрывается: Ф7 живой сверкой.
+-- **Similarity — нормированный Левенштейн.** Считается как 1 − dist/maxLen по рунам; формула v1 не восстановлена. Влияет на методы coords+name, name+near и на пороги weakname. Причина: выбор v2 (леджер Ф2, ruling диспетчера). Зафиксировано: леджер Ф2. Закрывается: Ф7.
++- **Similarity — нормированный Левенштейн.** Считается как 1 − dist/maxLen по рунам; формула v1 не восстановлена. Влияет на методы coords+name и name+near (ветки Similarity-порога); weakname в v2 — это sharesBrandKey, Similarity там не участвует. Причина: выбор v2 (леджер Ф2, ruling диспетчера). Зафиксировано: леджер Ф2. Закрывается: Ф7.
+ - **R13 — why-финал «solvency X/{max}».** Вместо v1 «потенциал N/100»; max считается из `score.yaml` (scale × множитель × Σвесов), а не хардкодом. Причина: решение человека R13 (2026-12-01). Зафиксировано: R13, спека §6. Закрывается: Ф7.
+ - **reachability «только мессенджер = 0.6».** Документированное дополнение к `score.yaml`: контакт есть только в мессенджере — коэффициент 0.6. Причина: выбор v2, зафиксировано в спеке §6. Закрывается: Ф7.
+ 
+ ## 2. Поля/экспорты
+ 
+ - **R11 — `sent_to_tg` всегда 0/false.** В v1 за 24 прогона накопилось **623 true**; `sent_at` — только в БД как NULL, в JSON не входит. Совместимость структурная, не значений. Причина: решение человека R11 (2026-12-01). Зафиксировано: R11. Закрывается: Ф7.
+ - **R12 — живость socials проверяется HTTP в verify.** В v1 socials не проверялись; поведение строго по `score.yaml`. Ответы 403/429/timeout/лимит дают «не проверено» (0 плюс предупреждение), результаты кладутся в кэш `social_checks`. Причина: решение человека R12 (2026-12-01). Зафиксировано: R12. Закрывается: Ф7.
+ - **solvency без нормализации и без клэмпа.** Диапазон 0..115; v1 postproc нормализовал и клэмпил в 0..100. Причина: бриф и спека §6. Зафиксировано: спека §6. Закрывается: Ф7.
+ - **freshness/size = 0 при NULL.** Поля `last_review_at` и `branch_count` новые, v1 их не имел — «нет данных» стоит в solvency_why всех строк эталона. Причина: выбор v2. Зафиксировано: спека §6. Закрывается: Ф7.
+ 
+ ## 3. Матчинг
+ 
+ - **Детерминированный порядок методов (спека §3).** phone > coords+name > coords+weakname > address+name > phone+near > name+near. Порядок v1 неизвестен (RECON §6 НЕИЗВЕСТНО). Причина: «не восстановлено». Зафиксировано: RECON §6, спека §3. Закрывается: Ф7.
+ - **phone+near (0.85) и phone+far (0.60) недостижимы в v2.** Оба перекрыты phone (0.98) при равенстве телефонов; в данных v1 это артефакты иного порядка проверки. Строки сохранены в таблице, константах и тестах. Причина: выбор v2. Зафиксировано: спека §3. Закрывается: Ф7.
+ - **address+name 0.80 (weakname).** Это ПРЕДПОЛОЖЕНИЕ RECON §6; 0.95 — ФАКТ, ветка 0.80 восстановлена по данным. Причина: ПРЕДПОЛОЖЕНИЕ RECON §6. Зафиксировано: RECON §6. Закрывается: Ф7.
+ - **coords (0,0) = «координат нет» (M6, фикс Ф3).** Дистанционные методы не срабатывают, если у любой стороны Lat == 0 && Lon == 0 (схема orgs DEFAULT 0). Поведение v1 неизвестно; причина — выбор v2 по ревью Ф2. Зафиксировано: M6, ревью Ф2. Закрывается: Ф7.
+-- **brandKeys по словам (M5, фикс Ф3).** Ключ считается совпавшим только с целым словом имени; семантика v1 (Contains) неизвестна — «spa» больше не матчит «spaghetti». Причина: выбор v2. Зафиксировано: M5. Закрывается: Ф7.
++- **brandKeys по словам (M5, фикс Ф3).** Ключ считается совпавшим только с целым словом имени; точная семантика слабого сравнения имён в v1 неизвестна — Contains была реализацией Ф2-v2, в Ф3 заменена сравнением по целым словам («spa» больше не матчит «spaghetti»). Причина: выбор v2. Зафиксировано: M5. Закрывается: Ф7.
+ 
+ ## 4. Сеть/URL
+ 
+ - **`url.QueryEscape` для query/rubric в URL.** Escape-набор v1 неизвестен; причина — выбор v2 (Ф2, леджер). Зафиксировано: леджер Ф2. Закрывается: Ф7.
+ - **`site_checks.key = sha256(query)[:32]` (R1).** Формула v1 не вскрыта; кэш начинается с нуля, совместимость ключей не нужна. Причина: решение человека R1 (2026-12-01). Зафиксировано: R1. Закрывается: не требуется, кэш одноразовый.
+ - **Общий бюджет verify 100.** Один лимит на site_checks и socials вместе; в v1 бюджет был только у site_checks (max_per_run = 100). Причина: новое поведение R12. Зафиксировано: R12. Закрывается: Ф7.
+ 
+ ## 5. Схема
+ 
+ - **`leads_quarantine` UNIQUE(fingerprint).** RECON §1 говорит: «структура = leads без PK-ограничений»; v2 сделал схему равной leads, включая UNIQUE. Причина: открытый вопрос, решение — Ф5 (M9, открыто); пункт регистрируется здесь до решения Ф5. Зафиксировано: RECON §1, M9. Закрывается: решением Ф5.
+@@ -43,16 +43,17 @@
+ 
+ - **Яндекс list.** Оба условия — класс `search-snippet-view` и `data-object="search-list-item"` — проверяются на ОДНОМ элементе (реконструкция селекторов v1). Причина: «не восстановлено», реконструкция. Зафиксировано: RECON §4. Закрывается: Ф7 живой сверкой.
+ - **2ГИС list — DOM-алгоритм по частичной реконструкции (RECON §4 ПРЕДПОЛОЖЕНИЕ).** Текстовые узлы ссылки классифицируются (имя/rating/reviews/branch); куски имени склеиваются через пробел (`strings.Join(parts, " ")`), а не прямой конкатенацией — это выбор v2, сохраняющий границы слов. Поведение v1 для multi-node имён неизвестно. Причина: ПРЕДПОЛОЖЕНИЕ RECON §4 плюс выбор v2. Зафиксировано: RECON §4. Закрывается: Ф7.
+ - **branch-регэксп узловой формы `^\d+\s+филиал.*$`.** Якорь на начало текстового узла; исходная форма v1 `\s+\d+\s+филиал.*$` служила для вырезания из середины полной строки. Точная форма v1 — ПРЕДПОЛОЖЕНИЕ RECON §4. Причина: ПРЕДПОЛОЖЕНИЕ RECON §4. Зафиксировано: RECON §4. Закрывается: Ф7.
+ - **Rubrics 2ГИС не извлекаются (orgs.rubrics = `[]`).** parseRubrics v1 не реконструирован (RECON §14); добавить по живой карточке на Ф7 при необходимости. Причина: «не восстановлено». Зафиксировано: RECON §14. Закрывается: Ф7.
+ - **`orgs.site_url` — v2 хранит полный URL** первого KindOwn-хоста. Формат v1 не документирован точно («первый хост»); дедуп ссылок идёт по точной строке URL, а не по хосту — выбор v2. Причина: «не восстановлено» плюс выбор v2. Зафиксировано: RECON §4. Закрывается: Ф7.
+ - **JSON-эскейпы captures не разворачиваются.** `\"` и `\uXXXX` остаются сырыми, потому что регэкспы v1 захватывают сырые значения. Причина: «не восстановлено». Зафиксировано: RECON §4. Закрывается: живой сверкой Ф7.
+ - **`last_review_at` = NULL в Ф3 у обоих источников.** RECON §4 не документирует поле даты последнего отзыва в карточках; заполнение — по живой карточке на Ф7, если источник отдаёт (спека §5: не выдумывать). Причина: «не восстановлено». Зафиксировано: RECON §4, спека §5. Закрывается: Ф7.
+ - **`branch_count` — только 2ГИС-список** («N филиал»); карточки и Яндекс дают NULL. Причина: выбор v2. Зафиксировано: спека §5. Закрывается: Ф7.
+ - **Анти-бот маркеры Яндекса** (unusual traffic / are you a robot / «подтвердите, что вы не робот») дают ErrBlocked до разбора; у 2ГИС капча-строк нет — 502 относится к уровню fetch. Причина: выбор v2. Зафиксировано: спека §7. Закрывается: Ф7.
++- **Анти-бот маркеры Яндекса сравниваются регистронезависимо (ToLower).** Регистр маркеров в живых капчах неизвестен, точное совпадение не гарантируется, а назначение контракта ErrBlocked — не дать Ф4 молча потерять прогон — приоритетнее точного совпадения: страница приводится к нижнему регистру один раз до цикла маркеров. Причина: выбор v2. Зафиксировано: ruling R-ф1, Ф3. Закрывается: Ф7.
+ 
+ ## 7. Прочее
+ 
+ - **`quality.niche_value` / `tier_a_score` / `tier_b_score` игнорируются.** Причина: решение человека R2 (2026-12-01); при старте выводятся предупреждения. Зафиксировано: R2. Закрывается: Ф7.
+ - **Telegram/browser отсутствуют полностью.** По брифу; `sent_phones` и outcomes не переносятся. Причина: решение человека, бриф. Зафиксировано: бриф. Закрывается: не требуется.
+-- **CLI `-rubric=a,b` — один рубрик «a,b», без сплита по запятой.** Семантика v1 — повторяемый флаг; minor ревью Ф2, решение Ф3. Причина: выбор v2. Зафиксировано: ревью Ф2, решение Ф3. Закрывается: Ф7.
++- **CLI `-rubric=a,b` — один рубрик «a,b», без сплита по запятой.** Совпадает с семантикой v1: v1-флаг тоже был повторяемым и запятую не сплитил; запись — для полноты реестра, расхождения с v1 нет (minor ревью Ф2, решение Ф3). Причина: выбор v2. Зафиксировано: ревью Ф2, решение Ф3. Закрывается: Ф7.
+diff --git a/parser/v2/internal/config/config.go b/parser/v2/internal/config/config.go
+index acb908a..b75f377 100644
+--- a/parser/v2/internal/config/config.go
++++ b/parser/v2/internal/config/config.go
+@@ -3,20 +3,21 @@
+ // Конфиг v2 — это конфиг v1 плюс добавления V2-SPEC §9 (domains, rate.robots,
+ // storage v2, score_path). Секции v1, которых в v2 нет (browser, telegram,
+ // quality, storage.raw_jsonl), загрузку не прерывают: они пропускаются, а Load
+ // возвращает список предупреждений о них (§2 спеки).
+ package config
+ 
+ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 
+ 	"gopkg.in/yaml.v3"
+ )
+ 
+ // Config — настройки парсера v2. Storage.DB, Storage.ExportDir и ScorePath
+ // уже разрешены относительно каталога конфига.
+ type Config struct {
+ 	City         string
+ 	CitySlug     string
+ 	YandexRegion string
+@@ -182,49 +183,52 @@ func Load(path string) (*Config, []string, error) {
+ 	cfg.Storage.ExportDir = resolvePath(base, raw.Storage.ExportDir)
+ 
+ 	if err := cfg.validate(); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	return cfg, append(raw.warnings(), cfg.warnings()...), nil
+ }
+ 
+ // validate проверяет заполненность и допустимость значений конфига (M12):
+ // первая же ошибка прерывает загрузку (fail-fast) и имеет формат
+-// «config: <поле>: <причина>». Пустая точка (0,0)-стиля здесь не валидация:
+-// отсутствие значения — это пустая строка/список, значения по умолчанию
+-// (например rate.robots: true) задаются до разбора.
++// «config: <поле>: <причина>». Отсутствие значения здесь — это нулевые
++// значения Go (пустая и пробельная строка, пустой список), а не нулевые
++// координаты (0,0) из M6; значения по умолчанию (например rate.robots:
++// true) задаются до разбора. Диапазоны проверяются через отрицание
++// сравнения: форма !(x >= lo && x <= hi) отсекает и NaN, которую
++// x < lo || x > hi пропускала бы.
+ func (c *Config) validate() error {
+ 	fail := func(field, reason string) error {
+ 		return fmt.Errorf("config: %s: %s", field, reason)
+ 	}
+ 	for _, f := range []struct {
+ 		field, value string
+ 	}{
+ 		{"city", c.City},
+ 		{"city_slug", c.CitySlug},
+ 		{"yandex_region", c.YandexRegion},
+ 		{"user_agent", c.UserAgent},
+ 		{"score_path", c.ScorePath},
+ 		{"storage.db", c.Storage.DB},
+ 		{"storage.export_dir", c.Storage.ExportDir},
+ 	} {
+-		if f.value == "" {
++		if strings.TrimSpace(f.value) == "" {
+ 			return fail(f.field, "значение не заполнено")
+ 		}
+ 	}
+ 	if !c.Sources.Yandex && !c.Sources.Twogis {
+ 		return fail("sources", "должен быть включён хотя бы один источник (yandex, 2gis)")
+ 	}
+ 	if c.Filters.MinReviews < 0 {
+ 		return fail("filters.min_reviews", "значение не может быть отрицательным")
+ 	}
+-	if c.Filters.MinRating < 0 || c.Filters.MinRating > 5 {
++	if !(c.Filters.MinRating >= 0 && c.Filters.MinRating <= 5) {
+ 		return fail("filters.min_rating", "значение должно быть в диапазоне [0, 5]")
+ 	}
+ 	if c.Filters.MaxPages < 1 {
+ 		return fail("filters.max_pages", "значение должно быть не меньше 1")
+ 	}
+ 	if c.Rate.TimeoutMS <= 0 {
+ 		return fail("rate.timeout_ms", "значение должно быть больше 0")
+ 	}
+ 	for _, r := range []struct {
+ 		field string
+@@ -236,21 +240,21 @@ func (c *Config) validate() error {
+ 		{"verify.max_per_run", c.Verify.MaxPerRun},
+ 		{"verify.cache_days", c.Verify.CacheDays},
+ 	} {
+ 		if r.value < 0 {
+ 			return fail(r.field, "значение не может быть отрицательным")
+ 		}
+ 	}
+ 	if c.Matching.CoordMeters <= 0 {
+ 		return fail("matching.coord_meters", "значение должно быть больше 0")
+ 	}
+-	if c.Matching.NameThreshold <= 0 || c.Matching.NameThreshold > 1 {
++	if !(c.Matching.NameThreshold > 0 && c.Matching.NameThreshold <= 1) {
+ 		return fail("matching.name_threshold", "значение должно быть в диапазоне (0, 1]")
+ 	}
+ 	return nil
+ }
+ 
+ // warnings перечисляет деградацию функциональности из-за пустых списков
+ // (M12) — это НЕ ошибки: без niches/districts работа возможна (list-джобы
+ // только из CLI -rubric), а с пустым domains-списком LinkKind не распознаёт
+ // часть хостов. Каждый список — отдельное предупреждение.
+ func (c *Config) warnings() []string {
+diff --git a/parser/v2/internal/config/config_test.go b/parser/v2/internal/config/config_test.go
+index f18a0d3..72b3c5c 100644
+--- a/parser/v2/internal/config/config_test.go
++++ b/parser/v2/internal/config/config_test.go
+@@ -257,30 +257,33 @@ func TestLoadValidationErrors(t *testing.T) {
+ 		{"оба источника false", "  yandex: true", "  yandex: false", "config: sources:"},
+ 		{"пустой city", "city: Тест", `city: ""`, "config: city:"},
+ 		{"пустой city_slug", "city_slug: test", `city_slug: ""`, "config: city_slug:"},
+ 		{"пустой yandex_region", `yandex_region: "43"`, `yandex_region: ""`, "config: yandex_region:"},
+ 		{"пустой user_agent", "user_agent: TestAgent/1.0", `user_agent: ""`, "config: user_agent:"},
+ 		{"пустой score_path", "score_path: ../score.yaml", `score_path: ""`, "config: score_path:"},
+ 		{"пустой storage.db", "  db: data/test.db", `  db: ""`, "config: storage.db:"},
+ 		{"пустой storage.export_dir", "  export_dir: out", `  export_dir: ""`, "config: storage.export_dir:"},
+ 		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
+ 		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
++		{"min_rating: .nan", "min_rating: 3.5", "min_rating: .nan", "config: filters.min_rating:"},
++		{"city: пробелы", "city: Тест", `city: "   "`, "config: city:"},
+ 		{"max_pages: 0", "max_pages: 5", "max_pages: 0", "config: filters.max_pages:"},
+ 		{"timeout_ms: 0", "timeout_ms: 5000", "timeout_ms: 0", "config: rate.timeout_ms:"},
+ 		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
+ 		{"jitter_ms < 0", "jitter_ms: 50", "jitter_ms: -1", "config: rate.jitter_ms:"},
+ 		{"retries < 0", "retries: 2", "retries: -1", "config: rate.retries:"},
+ 		{"max_per_run < 0", "max_per_run: 10", "max_per_run: -1", "config: verify.max_per_run:"},
+ 		{"cache_days < 0", "cache_days: 7", "cache_days: -1", "config: verify.cache_days:"},
+ 		{"coord_meters: 0", "coord_meters: 40", "coord_meters: 0", "config: matching.coord_meters:"},
+ 		{"name_threshold: 0", "name_threshold: 0.8", "name_threshold: 0", "config: matching.name_threshold:"},
+ 		{"name_threshold: 1.5", "name_threshold: 0.8", "name_threshold: 1.5", "config: matching.name_threshold:"},
++		{"name_threshold: .nan", "name_threshold: 0.8", "name_threshold: .nan", "config: matching.name_threshold:"},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			cfg, _, err := Load(writeConfig(t, strings.Replace(validConfigBody, tt.old, tt.new, 1)))
+ 			if err == nil {
+ 				t.Fatalf("Load: ошибок не было, ожидалась ошибка %q", tt.wantMsg)
+ 			}
+ 			if cfg != nil {
+ 				t.Errorf("Load вернул не-nil cfg при ошибке: %+v", cfg)
+ 			}
+diff --git a/parser/v2/internal/sources/twogis/parse.go b/parser/v2/internal/sources/twogis/parse.go
+index 71e5d64..a8cafea 100644
+--- a/parser/v2/internal/sources/twogis/parse.go
++++ b/parser/v2/internal/sources/twogis/parse.go
+@@ -87,49 +87,58 @@ func ParseList(pageHTML, citySlug string) ([]ListItem, error) {
+ 			continue // имя пустое или >160 рун (правило v1)
+ 		}
+ 		items = append(items, it)
+ 	}
+ 	return items, nil
+ }
+ 
+ // linkItem собирает ListItem из текстовых потомков ссылки (каждый
+ // TrimSpace): первый, матчащий ratingRe → Rating (запятая → точка);
+ // первый, матчащий reviewsRe → Reviews (пробелы/NBSP из цифр убираются);
+-// первый, матчащий branchRe → BranchCount. Остальные тексты — имя
+-// (normalize.Clean). Имя пустое или >160 рун → ok=false (правило v1).
++// первый, матчащий branchRe → BranchCount. Любой узел, матчащий
++// rating-/reviews-/branch-регэксп, исключается из имени независимо от
++// того, первый он или повторный: повторный узел отбрасывается, а не
++// попадает в nameParts (ruling R-ф2, иначе Name = «Шоколад 4,8»).
++// Имя пустое или >160 рун → ok=false (правило v1).
+ func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
+ 	var (
+ 		nameParts                        []string
+ 		ratingSet, reviewsSet, branchSet bool
+ 	)
+ 	for _, tn := range dom.FindAll(a, isTextNode) {
+ 		t := strings.TrimSpace(tn.Data)
+ 		if t == "" {
+ 			continue
+ 		}
+ 		switch {
+-		case !ratingSet && ratingRe.MatchString(t):
++		case ratingRe.MatchString(t):
+ 			// Совпадение с ratingRe гарантирует ParseFloat.
+-			if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
+-				it.Rating, ratingSet = r, true
+-				continue
++			if !ratingSet {
++				if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
++					it.Rating, ratingSet = r, true
++				}
+ 			}
+-		case !reviewsSet && reviewsRe.MatchString(t):
+-			if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
+-				it.Reviews, reviewsSet = v, true
+-				continue
++			continue
++		case reviewsRe.MatchString(t):
++			if !reviewsSet {
++				if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
++					it.Reviews, reviewsSet = v, true
++				}
+ 			}
+-		case !branchSet && branchRe.MatchString(t):
+-			if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
+-				it.BranchCount, branchSet = &n, true
+-				continue
++			continue
++		case branchRe.MatchString(t):
++			if !branchSet {
++				if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
++					it.BranchCount, branchSet = &n, true
++				}
+ 			}
++			continue
+ 		}
+ 		nameParts = append(nameParts, t)
+ 	}
+ 	it.SourceID = sourceID
+ 	it.Name = normalize.Clean(strings.Join(nameParts, " "))
+ 	if it.Name == "" || utf8.RuneCountInString(it.Name) > nameMaxRunes {
+ 		return ListItem{}, false
+ 	}
+ 	return it, true
+ }
+diff --git a/parser/v2/internal/sources/twogis/parse_test.go b/parser/v2/internal/sources/twogis/parse_test.go
+index b90bf15..f581ec6 100644
+--- a/parser/v2/internal/sources/twogis/parse_test.go
++++ b/parser/v2/internal/sources/twogis/parse_test.go
+@@ -110,20 +110,42 @@ func TestParseListFormats(t *testing.T) {
+ 		t.Errorf("Rating = %v, ожидается 5", items[0].Rating)
+ 	}
+ 	if items[0].Reviews != 1592 {
+ 		t.Errorf("Reviews = %d, ожидается 1592 (NBSP внутри цифр убирается)", items[0].Reviews)
+ 	}
+ 	if items[0].Name != "Ателье" {
+ 		t.Errorf("Name = %q, ожидается %q", items[0].Name, "Ателье")
+ 	}
+ }
+ 
++// TestParseListDuplicateRating — повторный узел, матчащий rating-регэксп,
++// не попадает в имя (ruling R-ф2): «4,8» дважды → Rating 4.8 один раз,
++// Name без «4,8»; ссылка не скипается.
++func TestParseListDuplicateRating(t *testing.T) {
++	page := `<html><body>
++<a href="/kazan/firm/70000001012345683"><span>Шоколад</span><span>4,8</span><span>4,8</span></a>
++</body></html>`
++	items, err := ParseList(page, "kazan")
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 1 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
++	}
++	if items[0].Rating != 4.8 {
++		t.Errorf("Rating = %v, ожидается 4.8 (дубль не переопределяет)", items[0].Rating)
++	}
++	if items[0].Name != "Шоколад" {
++		t.Errorf("Name = %q, ожидается %q (дубль rating-узла не в имя)", items[0].Name, "Шоколад")
++	}
++}
++
+ // TestParseDetail — полный разбор карточки (бриф §Task 6): координаты из
+ // point-регэкспа v1, Rating/Reviews/Address/URLs — cardjson (привязка к
+ // 2ГИС — ПРЕДПОЛОЖЕНИЕ RECON §4); телефоны — только объекты с
+ // type:"phone" (fax-объект игнорируется, contact_groups не используется);
+ // LastReviewAt/BranchCount в Ф3 всегда nil.
+ func TestParseDetail(t *testing.T) {
+ 	d, err := ParseDetail(readFixture(t, "detail.html"))
+ 	if err != nil {
+ 		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
+ 	}
+diff --git a/parser/v2/internal/sources/yandex/parse.go b/parser/v2/internal/sources/yandex/parse.go
+index 63ba869..30c19f8 100644
+--- a/parser/v2/internal/sources/yandex/parse.go
++++ b/parser/v2/internal/sources/yandex/parse.go
+@@ -29,21 +29,23 @@ const (
+ 	ratingClass    = "business-rating-badge-view__rating-text" // рейтинг
+ 	reviewsClass   = "business-rating-with-text-view__count"   // число отзывов
+ 	categoryClass  = "search-business-snippet-view__category"  // рубрики
+ 	overlayTag     = "a"                                       // ссылка на карточку
+ 	overlayClass   = "link-overlay"
+ 	overlayPrefix  = "/maps/org/" // карточный href начинается с него
+ 	yandexBase     = "https://yandex.ru"
+ )
+ 
+ // blockedMarkers — маркеры анти-бот страницы Яндекса (RECON §4); проверяются
+-// строковым вхождением до любого разбора.
++// строковым вхождением до любого разбора. Сравнение регистронезависимое
++// (ruling R-ф1): регистр живой капчи неизвестен, контракт ErrBlocked — не
++// дать Ф4 молча потерять прогон — приоритетнее точного совпадения.
+ var blockedMarkers = []string{
+ 	"unusual traffic",
+ 	"are you a robot",
+ 	"подтвердите, что вы не робот",
+ }
+ 
+ // digitsRe — первая последовательность цифр (число отзывов, RECON §4).
+ var digitsRe = regexp.MustCompile(`\d+`)
+ 
+ // ListItem — строка списка организаций Яндекс.Карт (RECON §4).
+@@ -51,24 +53,27 @@ type ListItem struct {
+ 	SourceID string // attr data-id
+ 	Name     string
+ 	Address  string
+ 	Lat, Lon float64 // attr data-coordinates "lat,lon"; нет → 0,0
+ 	Rating   float64
+ 	Reviews  int
+ 	Rubrics  []string
+ 	CardURL  string
+ }
+ 
+-// blocked проверяет наличие любого маркера анти-бота в HTML.
++// blocked проверяет наличие любого маркера анти-бота в HTML. Страница
++// приводится к нижнему регистру один раз до цикла маркеров; сравнение
++// регистронезависимое (ruling R-ф1, см. blockedMarkers).
+ func blocked(pageHTML string) bool {
++	lower := strings.ToLower(pageHTML)
+ 	for _, m := range blockedMarkers {
+-		if strings.Contains(pageHTML, m) {
++		if strings.Contains(lower, strings.ToLower(m)) {
+ 			return true
+ 		}
+ 	}
+ 	return false
+ }
+ 
+ // ParseList разбирает страницу списка Яндекс.Карт (RECON §4). Анти-бот
+ // страница → sources.ErrBlocked (проверка до разбора). Сниппетов нет или
+ // HTML мусорный → пустой список и nil error: мусорный HTML html.Parse чинит
+ // сам, ошибкой это не считается.
+diff --git a/parser/v2/internal/sources/yandex/parse_test.go b/parser/v2/internal/sources/yandex/parse_test.go
+index cd11ffd..38aeb4d 100644
+--- a/parser/v2/internal/sources/yandex/parse_test.go
++++ b/parser/v2/internal/sources/yandex/parse_test.go
+@@ -78,20 +78,52 @@ func TestParseList(t *testing.T) {
+ 		t.Errorf("items[1].Rubrics = %q, ожидается пустой список", it.Rubrics)
+ 	}
+ 	if it.Lat != 0 || it.Lon != 0 {
+ 		t.Errorf("items[1].Lat/Lon = %v/%v, ожидается 0/0", it.Lat, it.Lon)
+ 	}
+ 	if it.CardURL != "" {
+ 		t.Errorf("items[1].CardURL = %q, ожидается пустая строка", it.CardURL)
+ 	}
+ }
+ 
++// TestParseBlockedMarkers — табличный тест: каждый анти-бот маркер даёт
++// sources.ErrBlocked до разбора, и в list, и в detail; ЗАГЛАВНАЯ форма тоже
++// («Are you a robot?») — регистр маркера не влияет (ruling R-ф1).
++func TestParseBlockedMarkers(t *testing.T) {
++	markers := []string{
++		"unusual traffic",
++		"are you a robot",
++		"подтвердите, что вы не робот",
++		"Are you a robot?",
++	}
++	for _, m := range markers {
++		page := `<html><body><h1>` + m + `</h1></body></html>`
++		t.Run(m, func(t *testing.T) {
++			items, err := ParseList(page)
++			if !errors.Is(err, sources.ErrBlocked) {
++				t.Errorf("ParseList(%q): err = %v, ожидается sources.ErrBlocked", m, err)
++			}
++			if len(items) != 0 {
++				t.Errorf("ParseList(%q): len(items) = %d, ожидается 0", m, len(items))
++			}
++			d, err := ParseDetail(page)
++			if !errors.Is(err, sources.ErrBlocked) {
++				t.Errorf("ParseDetail(%q): err = %v, ожидается sources.ErrBlocked", m, err)
++			}
++			if d.Rating != 0 || d.Reviews != 0 || d.Address != "" || d.SiteURL != "" ||
++				len(d.Phones) != 0 || len(d.URLs) != 0 {
++				t.Errorf("ParseDetail(%q): Detail = %+v, ожидается нулевой", m, d)
++			}
++		})
++	}
++}
++
+ // TestParseListBlocked — анти-бот страница → sources.ErrBlocked до разбора
+ // (бриф §Task 3): сверка через errors.Is (контракт Ф4).
+ func TestParseListBlocked(t *testing.T) {
+ 	items, err := ParseList(readFixture(t, "list_blocked.html"))
+ 	if !errors.Is(err, sources.ErrBlocked) {
+ 		t.Fatalf("ParseList(list_blocked): err = %v, ожидается sources.ErrBlocked", err)
+ 	}
+ 	if len(items) != 0 {
+ 		t.Errorf("ParseList(list_blocked): len(items) = %d, ожидается 0", len(items))
+ 	}
+diff --git a/parser/v2/internal/store/jobs_test.go b/parser/v2/internal/store/jobs_test.go
+index 02de20e..4af4c6b 100644
+--- a/parser/v2/internal/store/jobs_test.go
++++ b/parser/v2/internal/store/jobs_test.go
+@@ -217,20 +217,25 @@ func TestFailJob(t *testing.T) {
+ 		t.Fatalf("ClaimNextJob №1: ok=%v err=%v", ok, err)
+ 	}
+ 	job2, ok, err := s.ClaimNextJob(runID)
+ 	if err != nil {
+ 		t.Fatalf("ClaimNextJob №2: %v", err)
+ 	}
+ 	if !ok {
+ 		t.Fatal("ClaimNextJob №2: ok = false, want true")
+ 	}
+ 
++	// FailJob переписывает updated_at (как claim/done, RECON §1): пин
++	// старого таймстемпа до вызова — иначе ассерт After(2000-01-01)
++	// истинен и без записи.
++	const fake = "2000-01-01T00:00:00Z"
++	setUpdatedAt(t, s, job2.ID, fake)
+ 	if err := s.FailJob(job2.ID, "fetch twogis: 503"); err != nil {
+ 		t.Fatalf("FailJob: %v", err)
+ 	}
+ 	// FailJob переписывает updated_at (как claim/done, RECON §1).
+ 	if ts := updatedAt(t, s, job2.ID); !ts.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) {
+ 		t.Errorf("FailJob не переписал updated_at: %v", ts)
+ 	}
+ 	failed, err := s.CountJobs(runID, StateFailed)
+ 	if err != nil {
+ 		t.Fatalf("CountJobs(failed): %v", err)

@@ -1,0 +1,701 @@
+commit 89533cd0a05d8dbd0e887a67c87be9a746bd26c4
+Author: rootgun <dieterism@proton.me>
+Date:   Fri Dec 4 18:15:59 2026 +0300
+
+    fix(yandex): источник живой вёрстки — хост yandex.com, маркер на __body, lon,lat, ratingData (Ф7)
+
+diff --git a/docs/DECISIONS.md b/docs/DECISIONS.md
+index 6c03508..a9a3004 100644
+--- a/docs/DECISIONS.md
++++ b/docs/DECISIONS.md
+@@ -192,3 +192,9 @@ Rulings I made (исчерпывающе):
+ Открытые вопросы человеку:
+ - Пуш b4310b5..5f86b7e (11 коммитов) в origin/main — по решению человека (журнал «Ф5 закрыт» пуш отложен решением человека).
+ - Ф7 (живые прогоны/приёмка) — не начинать без отдельного «ок».
++
++## 2026-12-04 — хост Яндекса: yandex.com (Ф7)
++
++- Что изменилось: list/detail ходят на yandex.com вместо yandex.ru (RECON §4 — факт v1 yandex.ru); маркер сниппета перенесён на div.search-snippet-view__body (data-object/data-id/data-coordinates), data-coordinates — «lon,lat»; рейтинг/отзывы карточки — из ratingData (ratingCount → reviews, v1-якорь 513≈514), cardjson.ReviewsBlock — двойной (ratingData + фолбэк v1 general_rating, т.к. живая 2ГИС-карточка всё ещё v1-формат).
++- Почему: живые факты Ф7 (2026-12-04, VPS и RU-IP): yandex.ru с не-RU IP отдаёт SPA без SSR, yandex.com отдаёт SSR с любого IP, robots /maps/ разрешён, maps.yandex.com редиректит в yandex.com/maps (используется финальный хост); реконструкция v1 «оба условия сниппета на одном li» и порядок «lat,lon» живьём опровергнуты (якорь data-id 1184768154 ↔ эталонная БД). Реестр: PARITY §1/§6; фиксация: yandex.go, parse.go, cardjson.go; леджер .superpowers/sdd/parser-v2-acceptance/.
++- Последствие: значения текстовых полей приходят в английской локали хоста («Pavlyukhina Street, 99», «Barber shop»); имена бизнесов без изменений; расхождение значений с эталоном (.ru, русская локаль) осознанное. Решение человека 2026-12-04.
+diff --git a/docs/PARITY.md b/docs/PARITY.md
+index f703475..32cf054 100644
+--- a/docs/PARITY.md
++++ b/docs/PARITY.md
+@@ -11,6 +11,7 @@
+ - **Similarity — нормированный Левенштейн.** Считается как 1 − dist/maxLen по рунам; формула v1 не восстановлена. Влияет на методы coords+name и name+near (ветки Similarity-порога); weakname в v2 — это sharesBrandKey, Similarity там не участвует. Причина: выбор v2 (леджер Ф2, ruling диспетчера). Зафиксировано: леджер Ф2. Закрывается: Ф7.
+ - **R13 — why-финал «solvency X/{max}».** Вместо v1 «потенциал N/100»; max считается из `score.yaml` (scale × множитель × Σвесов), а не хардкодом. Причина: решение человека R13 (2026-12-01). Зафиксировано: R13, спека §6. Закрывается: Ф7.
+ - **reachability «только мессенджер = 0.6».** Документированное дополнение к `score.yaml`: контакт есть только в мессенджере — коэффициент 0.6. Причина: выбор v2, зафиксировано в спеке §6. Закрывается: Ф7.
++- **Значения текстовых полей Яндекса — в английской локали хоста yandex.com.** Адреса и рубрики приходят в английской локали («Pavlyukhina Street, 99», «Barber shop»); имена бизнесов без изменений; расхождение значений с эталоном (yandex.ru, русская локаль) осознанное. Причина: живой факт Ф7 (2026-12-04) + решение человека 2026-12-04. Зафиксировано: леджер .superpowers/sdd/parser-v2-acceptance/, yandex.go. Закрыто живой сверкой Ф7 (2026-12-04).
+ 
+ ## 2. Поля/экспорты
+ 
+@@ -54,6 +55,10 @@
+ - **`branch_count` — только 2ГИС-список** («N филиал»); карточки и Яндекс дают NULL. Причина: выбор v2. Зафиксировано: спека §5. Закрывается: Ф7.
+ - **Анти-бот маркеры Яндекса** (unusual traffic / are you a robot / «подтвердите, что вы не робот») дают ErrBlocked до разбора; у 2ГИС капча-строк нет — 502 относится к уровню fetch. Причина: выбор v2. Зафиксировано: спека §7. Закрывается: Ф7.
+ - **Анти-бот маркеры Яндекса сравниваются регистронезависимо (ToLower).** Регистр маркеров в живых капчах неизвестен, точное совпадение не гарантируется, а назначение контракта ErrBlocked — не дать Ф4 молча потерять прогон — приоритетнее точного совпадения: страница приводится к нижнему регистру один раз до цикла маркеров. Причина: выбор v2. Зафиксировано: ruling R-ф1, Ф3. Закрывается: Ф7.
++- **Хост list/detail Яндекса — yandex.com (был yandex.ru, факт RECON §4).** yandex.ru с не-RU IP отдаёт SPA без SSR; yandex.com отдаёт SSR с любого IP (RU-IP и VPS); robots yandex.com для /maps/ разрешён; maps.yandex.com редиректит в yandex.com/maps — используется финальный хост. Причина: живой факт Ф7 (2026-12-04) + решение человека 2026-12-04. Зафиксировано: леджер .superpowers/sdd/parser-v2-acceptance/, yandex.go. Закрыто живой сверкой Ф7 (2026-12-04).
++- **Маркер сниппета Яндекса — data-object/data-id/data-coordinates на div.search-snippet-view__body (внутри li.search-snippet-view).** Реконструкция v1 «оба условия на одном li» живьём опровергнута (оба хоста). Причина: живой факт Ф7 (2026-12-04) + решение человека 2026-12-04. Зафиксировано: леджер .superpowers/sdd/parser-v2-acceptance/, parse.go. Закрыто живой сверкой Ф7 (2026-12-04).
++- **data-coordinates Яндекса — «lon,lat» (первый компонент — долгота).** Якорь: data-id 1184768154 → «49.113678,55.796130» ↔ эталонная БД orgs lat=55.79613, lon=49.113678; v2-реконструкция «lat,lon» была ошибкой. Причина: живой факт Ф7 (2026-12-04) + решение человека 2026-12-04. Зафиксировано: леджер .superpowers/sdd/parser-v2-acceptance/, parse.go. Закрыто живой сверкой Ф7 (2026-12-04).
++- **rating/reviews карточки — формат v1 general_rating сменился Яндексом.** Живой формат ratingData: rating = ratingValue, reviews = ratingData.ratingCount (v1-якорь: эталон 513 ≈ 514 — семантика reviews ≈ ratingCount, не reviewCount). cardjson.ReviewsBlock — ДВОЙНОЙ: сначала ratingData (Яндекс), при промахе фолбэк на v1-регэксп general_rating, т.к. живая карточка 2ГИС всё ещё в v1-формате (общий пакет обоих источников). Причина: живой факт Ф7 (2026-12-04) + решение человека 2026-12-04. Зафиксировано: леджер .superpowers/sdd/parser-v2-acceptance/, cardjson.go. Закрыто живой сверкой Ф7 (2026-12-04).
+ 
+ ## 7. Прочее
+ 
+diff --git a/parser/v2/internal/cli/list_test.go b/parser/v2/internal/cli/list_test.go
+index c996640..3074c9d 100644
+--- a/parser/v2/internal/cli/list_test.go
++++ b/parser/v2/internal/cli/list_test.go
+@@ -44,18 +44,22 @@ func stubFetcher(pages map[string]string) pageFetcher {
+ 
+ // yandexListPage — 2 сниппета: yndx-1 выше порога (59 отзывов, 4.8,
+ // координаты, адрес, рубрика, карточный href), yndx-2 ниже (0/0).
++// Структура — живая (Ф7, 2026-12-04, PARITY §6): data-object/data-id/
++// data-coordinates и ВСЕ поля сниппета — на div.search-snippet-view__body
++// внутри li.search-snippet-view (не на самом li); data-coordinates —
++// «lon,lat» (первый компонент — долгота).
+ const yandexListPage = `<html><body><ul>
+-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-1" data-coordinates="55.87,49.10">
++<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-1" data-coordinates="49.10,55.87">
+   <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
+   <div class="search-business-snippet-view__address">ул. Салиха Батыева, 17</div>
+   <div class="business-rating-badge-view__rating-text">4,8</div>
+   <div class="business-rating-with-text-view__count">59 отзывов</div>
+   <div class="search-business-snippet-view__category">Барбершоп</div>
+   <a class="link-overlay" href="/maps/org/barbershop_shokolad/123/">Барбершоп Шоколад</a>
+-</li>
+-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-2">
++</div></li>
++<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-2">
+   <div class="search-business-snippet-view__title">Маникюрная студия Аймеди</div>
+-</li>
++</div></li>
+ </ul></body></html>`
+ 
+ // twogisListPage — 2 firm-ссылки: 88000000000001 выше порога
+@@ -258,8 +262,8 @@ func TestRunListPhase(t *testing.T) {
+ 	if y1.Rating != 4.8 || y1.Reviews != 59 {
+ 		t.Errorf("y1.Rating/Reviews = %v/%d, хочу 4.8/59", y1.Rating, y1.Reviews)
+ 	}
+-	if y1.CardURL != "https://yandex.ru/maps/org/barbershop_shokolad/123/" {
+-		t.Errorf("y1.CardURL = %q (полный URL из ListItem)", y1.CardURL)
++	if y1.CardURL != "https://yandex.com/maps/org/barbershop_shokolad/123/" {
++		t.Errorf("y1.CardURL = %q (полный URL из ListItem, база yandex.com — Ф7)", y1.CardURL)
+ 	}
+ 	if len(y1.Rubrics) != 1 || y1.Rubrics[0] != "Барбершоп" {
+ 		t.Errorf("y1.Rubrics = %q, хочу [Барбершоп]", y1.Rubrics)
+diff --git a/parser/v2/internal/cli/run_test.go b/parser/v2/internal/cli/run_test.go
+index 3a40657..c668ce8 100644
+--- a/parser/v2/internal/cli/run_test.go
++++ b/parser/v2/internal/cli/run_test.go
+@@ -25,7 +25,9 @@ import (
+ // runStableURLs — URL стаба полного прогона: list-страницы (константы
+ // list_test.go) и detail-карточки (телефоны совпадают → метод phone).
+ func runStableURLs() (pages map[string]string) {
+-	uYCard := "https://yandex.ru/maps/org/barbershop_shokolad/123/"
++	// Карточка Яндекса — урл из живой карточки list-фикстуры (CardURL
++	// собирается с базой yandex.com — Ф7).
++	uYCard := "https://yandex.com/maps/org/barbershop_shokolad/123/"
+ 	uTCard := twogis.DetailURL("test", "88000000000001")
+ 	// Яндекс-карточка: телефон в формате Ф3 (value).
+ 	yCard := `{"phones":[{"value":"+7 (843) 291-10-16"}]}`
+diff --git a/parser/v2/internal/sources/cardjson/cardjson.go b/parser/v2/internal/sources/cardjson/cardjson.go
+index 9026b64..73b55a3 100644
+--- a/parser/v2/internal/sources/cardjson/cardjson.go
++++ b/parser/v2/internal/sources/cardjson/cardjson.go
+@@ -1,9 +1,15 @@
+ // Package cardjson — общие регэкспы встроенного JSON карточек v2 (Ф3).
+ //
+-// Регэкспы — ФАКТ бинарника v1, RECON §4, взяты дословно. Захваты сырые:
+-// JSON-эскейпы (\", \uXXXX) не разворачиваются — выбор v2, регистрируется в
+-// PARITY на этапе Task 11, живая сверка Ф7. Пакет не выполняет I/O и не
+-// импортирует net/http: функции принимают строку HTML, сеть — Ф4.
++// Регэкспы — ФАКТ бинарника v1, RECON §4, взяты дословно; блок ratingData —
++// живой формат Ф7 (2026-12-04). Живых формата ДВА, оба подтверждены живыми
++// страницами 2026-12-04 (PARITY §6): Яндекс — ratingData (v1-формат reviews
++// с general_rating/general_review_count у Яндекса сменился после эталона),
++// 2ГИС — v1-формат general_rating (живая карточка 2ГИС всё ещё в нём),
++// поэтому ReviewsBlock двойной. Захваты
++// сырые: JSON-эскейпы (\", \uXXXX) не разворачиваются — выбор v2,
++// регистрируется в PARITY на этапе Task 11, живая сверка Ф7. Пакет не
++// выполняет I/O и не импортирует net/http: функции принимают строку HTML,
++// сеть — Ф4.
+ package cardjson
+ 
+ import (
+@@ -12,9 +18,23 @@ import (
+ )
+ 
+ var (
+-	// reviewsRe — блок reviews: general_rating + general_review_count.
+-	// Третий захват (general_review_count_with_stars) есть в регэкспе v1
+-	// и игнорируется.
++	// ratingBlockRe — блок ratingData карточки: живой формат Яндекса Ф7
++	// (2026-12-04), например {"ratingCount":514,"ratingValue":5,
++	// "reviewCount":341}. Формат v1 («reviews» с
++	// general_rating/general_review_count) у Яндекса сменился после эталона
++	// — на живых страницах Яндекса 0 вхождений; у 2ГИС он жив (см.
++	// reviewsRe, PARITY §6). Берётся первое вхождение.
++	ratingBlockRe = regexp.MustCompile(`"ratingData"\s*:\s*\{[^{}]*\}`)
++	// ratingCountRe — число ОЦЕНОК внутри блока ratingData (семантика
++	// reviews: v1 держал reviews≈ratingCount, не reviewCount — Ф7).
++	ratingCountRe = regexp.MustCompile(`"ratingCount"\s*:\s*(\d+)`)
++	// ratingValueRe — рейтинг внутри блока ratingData.
++	ratingValueRe = regexp.MustCompile(`"ratingValue"\s*:\s*([0-9.]+)`)
++	// reviewsRe — v1-регэксп «reviews» с general_rating/general_review_count:
++	// ФАКТ бинарника v1 (RECON §4), дословно. Живой формат 2ГИС (Ф7,
++	// 2026-12-04): живая карточка 2ГИС всё ещё отдаёт general_rating/
++	// general_review_count (PARITY §6). Третий захват
++	// (general_review_count_with_stars) игнорируется.
+ 	reviewsRe = regexp.MustCompile(`"reviews"\s*:\s*\{\s*"general_rating"\s*:\s*([0-9.]+)\s*,\s*"general_review_count"\s*:\s*(\d+)(?:\s*,\s*"general_review_count_with_stars"\s*:\s*(\d+))?`)
+ 	// addressRe — значение поля address.
+ 	addressRe = regexp.MustCompile(`"address"\s*:\s*"([^"]+)"`)
+@@ -28,22 +48,39 @@ var (
+ 	phoneObjectRe = regexp.MustCompile(`\{[^{}]*\}`)
+ )
+ 
+-// ReviewsBlock извлекает рейтинг и число отзывов из блока reviews.
+-// Блока нет или число не парсится → (0, 0, false).
++// ReviewsBlock извлекает рейтинг и число отзывов карточки (сигнатура
++// сохранена: раньше блок назывался reviews). Живых формата ДВА (Ф7,
++// 2026-12-04, PARITY §6): сначала пробуется блок ratingData (живой формат
++// Яндекса), при промахе — v1-регэксп «reviews» с general_rating/
++// general_review_count (живой формат 2ГИС). Ни один формат не совпал →
++// (0, 0, false).
+ func ReviewsBlock(pageHTML string) (rating float64, reviews int, ok bool) {
+-	m := reviewsRe.FindStringSubmatch(pageHTML)
+-	if m == nil {
+-		return 0, 0, false
+-	}
+-	r, err := strconv.ParseFloat(m[1], 64)
+-	if err != nil {
+-		return 0, 0, false
++	// Формат 1: ratingData (Яндекс, Ф7).
++	b := ratingBlockRe.FindString(pageHTML)
++	if b != "" {
++		mc := ratingCountRe.FindStringSubmatch(b)
++		mv := ratingValueRe.FindStringSubmatch(b)
++		if mc != nil && mv != nil {
++			c, err1 := strconv.Atoi(mc[1])
++			r, err2 := strconv.ParseFloat(mv[1], 64)
++			if err1 == nil && err2 == nil {
++				return r, c, true
++			}
++		}
+ 	}
+-	c, err := strconv.Atoi(m[2])
+-	if err != nil {
+-		return 0, 0, false
++	// Формат 2: v1-регэксп «reviews» с general_rating (2ГИС, Ф7).
++	if m := reviewsRe.FindStringSubmatch(pageHTML); m != nil {
++		r, err := strconv.ParseFloat(m[1], 64)
++		if err != nil {
++			return 0, 0, false
++		}
++		c, err := strconv.Atoi(m[2])
++		if err != nil {
++			return 0, 0, false
++		}
++		return r, c, true
+ 	}
+-	return r, c, true
++	return 0, 0, false
+ }
+ 
+ // Address извлекает значение поля address (сырой захват, без разворота
+diff --git a/parser/v2/internal/sources/cardjson/cardjson_test.go b/parser/v2/internal/sources/cardjson/cardjson_test.go
+index 6ae08c3..c96cea1 100644
+--- a/parser/v2/internal/sources/cardjson/cardjson_test.go
++++ b/parser/v2/internal/sources/cardjson/cardjson_test.go
+@@ -13,19 +13,42 @@ const pageHTML = `{"reviews":{"general_rating":4.8,"general_review_count":59,` +
+ 	`"phones":[{"value":"+7 (917) 234-93-13"}],` +
+ 	`"urls":["https://vk.com/x","https://foo.ru"]}`
+ 
+-// TestReviewsBlock - блок reviews разбирается: рейтинг и число отзывов;
+-// третий захват (general_review_count_with_stars) есть в регэкспе v1 и
+-// игнорируется (бриф §Task 2, RECON §4).
++// TestReviewsBlock - два живых формата (Ф7, 2026-12-04, PARITY §6):
++// ratingData (Яндекс: ratingCount → reviews, ratingValue → rating) и
++// v1-регэксп «reviews» с general_rating (2ГИС); третий захват v1
++// (general_review_count_with_stars) есть в регэкспе v1 и игнорируется
++// (бриф §Task 2, RECON §4). Негатив: блок без ключей → (0, 0, false);
++// случай «блоков нет вовсе» - в TestReviewsBlockNegative.
+ func TestReviewsBlock(t *testing.T) {
+-	rating, reviews, ok := ReviewsBlock(pageHTML)
++	// Формат ratingData (Яндекс, живая карточка 2026-12-04): 5.0/514;
++	// reviewCount=341 игнорируется (reviews = ratingCount — Ф7).
++	rating, reviews, ok := ReviewsBlock(`{"ratingData":{"ratingCount":514,"ratingValue":5,"reviewCount":341}}`)
+ 	if !ok {
+-		t.Fatal("ReviewsBlock: ok = false, ожидается true")
++		t.Fatal("ReviewsBlock(ratingData): ok = false, ожидается true")
++	}
++	if rating != 5.0 {
++		t.Errorf("ReviewsBlock(ratingData): rating = %v, ожидается 5.0", rating)
++	}
++	if reviews != 514 {
++		t.Errorf("ReviewsBlock(ratingData): reviews = %d, ожидается 514", reviews)
++	}
++	// Формат v1 (2ГИС): существующая константа pageHTML - 4.8/59.
++	rating, reviews, ok = ReviewsBlock(pageHTML)
++	if !ok {
++		t.Fatal("ReviewsBlock(v1): ok = false, ожидается true")
+ 	}
+ 	if rating != 4.8 {
+-		t.Errorf("ReviewsBlock: rating = %v, ожидается 4.8", rating)
++		t.Errorf("ReviewsBlock(v1): rating = %v, ожидается 4.8", rating)
+ 	}
+ 	if reviews != 59 {
+-		t.Errorf("ReviewsBlock: reviews = %d, ожидается 59", reviews)
++		t.Errorf("ReviewsBlock(v1): reviews = %d, ожидается 59", reviews)
++	}
++	// Негатив: блок есть, ключей нет - в обоих форматах → (0, 0, false).
++	for _, page := range []string{`{"ratingData":{"foo":1}}`, `{"reviews":{"foo":1}}`} {
++		rating, reviews, ok := ReviewsBlock(page)
++		if ok || rating != 0 || reviews != 0 {
++			t.Errorf("ReviewsBlock(%s) = (%v, %d, %v), ожидается (0, 0, false)", page, rating, reviews, ok)
++		}
+ 	}
+ }
+ 
+diff --git a/parser/v2/internal/sources/yandex/detail.go b/parser/v2/internal/sources/yandex/detail.go
+index 9f491a5..9f95608 100644
+--- a/parser/v2/internal/sources/yandex/detail.go
++++ b/parser/v2/internal/sources/yandex/detail.go
+@@ -25,8 +25,8 @@ var (
+ 
+ // Detail — поля карточки организации Яндекс.Карт (RECON §4).
+ type Detail struct {
+-	Rating  float64 // блок reviews: general_rating
+-	Reviews int     // блок reviews: general_review_count
++	Rating  float64 // блок ratingData: ratingValue (Ф7; был general_rating)
++	Reviews int     // блок ratingData: ratingCount (Ф7; был general_review_count)
+ 	Address string  // поле address, сырой захват (cardjson.Address)
+ 	// Phones — сырые строки телефонов: «value» из phones-блока, затем
+ 	// tel:-href; нормализация телефонов — конвейер (Ф6).
+diff --git a/parser/v2/internal/sources/yandex/live_fixture_test.go b/parser/v2/internal/sources/yandex/live_fixture_test.go
+new file mode 100644
+index 0000000..d817289
+--- /dev/null
++++ b/parser/v2/internal/sources/yandex/live_fixture_test.go
+@@ -0,0 +1,106 @@
++// Файл live_fixture_test.go — тесты на живые страницы-фикстуры yandex.com
++// от 2026-12-04 (VPS и RU-IP; PARITY §6). Фикстуры в git НЕ входят:
++// каталог задаётся env-переменной YANDEX_LIVE_FIXTURES; переменная пуста
++// или файл недоступен → тест пропускается (t.Skip). Сети нет: файлы читаются
++// с диска, ParseList/ParseDetail остаются чистыми (сеть — Ф4).
++
++package yandex
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++// liveFixture читает файл name из каталога env YANDEX_LIVE_FIXTURES;
++// каталога нет или файл недоступен → ok=false (вызывающий делает t.Skip).
++func liveFixture(t *testing.T, name string) (page string, ok bool) {
++	t.Helper()
++	dir := os.Getenv("YANDEX_LIVE_FIXTURES")
++	if dir == "" {
++		return "", false
++	}
++	b, err := os.ReadFile(filepath.Join(dir, name))
++	if err != nil {
++		return "", false
++	}
++	return string(b), true
++}
++
++// TestLiveFixtureList — живой список ya-com-list.html: 5 сниппетов, порядок
++// идентификаторов живой страницы; поля items[0] дословно. data-coordinates —
++// «lon,lat» (первый компонент — долгота, PARITY §6).
++func TestLiveFixtureList(t *testing.T) {
++	page, ok := liveFixture(t, "ya-com-list.html")
++	if !ok {
++		t.Skip("YANDEX_LIVE_FIXTURES не задан или файл недоступен")
++	}
++	items, err := ParseList(page)
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 5 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 5", len(items))
++	}
++	wantIDs := []string{
++		"154061548383",
++		"53006747915",
++		"214347452145",
++		"164856152306",
++		"234306409498",
++	}
++	for i, want := range wantIDs {
++		if items[i].SourceID != want {
++			t.Errorf("items[%d].SourceID = %q, ожидается %q", i, items[i].SourceID, want)
++		}
++	}
++	it := items[0]
++	if it.Lat != 55.765919 || it.Lon != 49.148743 {
++		t.Errorf("items[0].Lat/Lon = %v/%v, ожидается 55.765919/49.148743", it.Lat, it.Lon)
++	}
++	if it.Address != "Pavlyukhina Street, 99" {
++		t.Errorf("items[0].Address = %q, ожидается %q", it.Address, "Pavlyukhina Street, 99")
++	}
++}
++
++// TestLiveFixtureDetail — живая карточка ya-com-detail.html: ratingData
++// (Ф7: reviews = ratingCount), адрес, телефоны и urls; захват urls сырой —
++// JSON-эскейпы \u0026 не разворачиваются.
++func TestLiveFixtureDetail(t *testing.T) {
++	page, ok := liveFixture(t, "ya-com-detail.html")
++	if !ok {
++		t.Skip("YANDEX_LIVE_FIXTURES не задан или файл недоступен")
++	}
++	d, err := ParseDetail(page)
++	if err != nil {
++		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
++	}
++	if d.Rating != 5.0 {
++		t.Errorf("Rating = %v, ожидается 5.0", d.Rating)
++	}
++	if d.Reviews != 514 {
++		t.Errorf("Reviews = %d, ожидается 514 (ratingData.ratingCount — Ф7)", d.Reviews)
++	}
++	if d.Address != "City of Kazan, Dzerzhinskogo Street, 5" {
++		t.Errorf("Address = %q, ожидается %q", d.Address, "City of Kazan, Dzerzhinskogo Street, 5")
++	}
++	hasPhone := false
++	for _, p := range d.Phones {
++		if p == "+78435777477" {
++			hasPhone = true
++		}
++	}
++	if !hasPhone {
++		t.Errorf("Phones = %q, не содержит %q", d.Phones, "+78435777477")
++	}
++	// Сырой захват: \u0026 остаётся эскейпом (не разворачивается в «&»).
++	hasURL := false
++	for _, u := range d.URLs {
++		if u == `https://m3barber.ru/?utm_campaign=card_dzerzhinskogo\u0026utm_medium=organic\u0026utm_source=yandex_maps` {
++			hasURL = true
++		}
++	}
++	if !hasURL {
++		t.Errorf("URLs = %q, не содержит urls карточки с \\u0026 (сырой захват)", d.URLs)
++	}
++}
+diff --git a/parser/v2/internal/sources/yandex/parse.go b/parser/v2/internal/sources/yandex/parse.go
+index 30c19f8..ee62cb4 100644
+--- a/parser/v2/internal/sources/yandex/parse.go
++++ b/parser/v2/internal/sources/yandex/parse.go
+@@ -1,6 +1,7 @@
+ // Файл parse.go — разбор страницы списка Яндекс.Карт (Ф3, Task 3).
+-// Селекторы — ФАКТ бинарника v1 (RECON §4), взяты дословно. Функции чистые:
+-// I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
++// Базовые селекторы — ФАКТ бинарника v1 (RECON §4); селектор сниппета и
++// порядок координат изменены живой сверкой Ф7 (2026-12-04, PARITY §6).
++// Функции чистые: I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
+ 
+ package yandex
+ 
+@@ -19,11 +20,11 @@ import (
+ // тоже известен (бейдж верификации), но поле под него в ListItem НЕ заводится:
+ // бейдж не сохраняется (бриф §Task 3).
+ const (
+-	snippetClass   = "search-snippet-view"                     // сниппет списка
++	snippetClass   = "search-snippet-view"                     // класс li-обёртки сниппета (селектор — на __body, см. ниже)
+ 	snippetObject  = "search-list-item"                        // значение data-object
+ 	snippetObjAttr = "data-object"                             // атрибут-маркер сниппета
+ 	snippetIDAttr  = "data-id"                                 // идентификатор сниппета
+-	coordsAttr     = "data-coordinates"                        // координаты "lat,lon"
++	coordsAttr     = "data-coordinates"                        // координаты "lon,lat"
+ 	titleClass     = "search-business-snippet-view__title"     // имя
+ 	addressClass   = "search-business-snippet-view__address"   // адрес
+ 	ratingClass    = "business-rating-badge-view__rating-text" // рейтинг
+@@ -32,7 +33,12 @@ const (
+ 	overlayTag     = "a"                                       // ссылка на карточку
+ 	overlayClass   = "link-overlay"
+ 	overlayPrefix  = "/maps/org/" // карточный href начинается с него
+-	yandexBase     = "https://yandex.ru"
++	yandexBase     = "https://yandex.com"
++	// snippetBodyClass — маркер сниппета на живой странице (Ф7, 2026-12-04):
++	// data-object/data-id/data-coordinates и ВСЕ поля сниппета лежат внутри
++	// div.search-snippet-view__body; реконструкция v1 «оба условия на одном
++	// li» живой сверкой опровергнута (PARITY §6).
++	snippetBodyClass = "search-snippet-view__body"
+ )
+ 
+ // blockedMarkers — маркеры анти-бот страницы Яндекса (RECON §4); проверяются
+@@ -50,10 +56,12 @@ var digitsRe = regexp.MustCompile(`\d+`)
+ 
+ // ListItem — строка списка организаций Яндекс.Карт (RECON §4).
+ type ListItem struct {
+-	SourceID string // attr data-id
++	SourceID string
+ 	Name     string
+ 	Address  string
+-	Lat, Lon float64 // attr data-coordinates "lat,lon"; нет → 0,0
++	// Lat, Lon — attr data-coordinates "lon,lat" (Ф7: первый компонент —
++	// долгота); нет → 0,0.
++	Lat, Lon float64
+ 	Rating   float64
+ 	Reviews  int
+ 	Rubrics  []string
+@@ -86,8 +94,14 @@ func ParseList(pageHTML string) ([]ListItem, error) {
+ 		return nil, err
+ 	}
+ 	snippets := dom.FindAll(root, func(n *html.Node) bool {
+-		return n.Type == html.ElementNode && n.Data == "li" &&
+-			dom.HasClass(n, snippetClass) &&
++		// Селектор изменён живой сверкой Ф7 (2026-12-04): на живой странице
++		// сниппет — это div.search-snippet-view__body с
++		// data-object="search-list-item" внутри li.search-snippet-view;
++		// data-id/data-coordinates лежат на __body. Реконструкция v1 «оба
++		// условия на одном li» опровергнута (PARITY §6). Предикат строгий:
++		// класс __body встречается вне сниппетов.
++		return n.Type == html.ElementNode &&
++			dom.HasClass(n, snippetBodyClass) &&
+ 			dom.Attr(n, snippetObjAttr) == snippetObject
+ 	})
+ 	items := make([]ListItem, 0, len(snippets))
+@@ -167,19 +181,21 @@ func rubricsOf(snippet *html.Node) []string {
+ 	return rubrics
+ }
+ 
+-// parseCoordinates разбирает значение атрибута data-coordinates "lat,lon";
+-// значения нет или части не парсятся → 0,0.
++// parseCoordinates разбирает значение атрибута data-coordinates "lon,lat"
++// (живой факт Ф7: первый компонент — долгота, второй — широта; якорь:
++// data-id 1184768154 → «49.113678,55.796130», эталонная БД orgs:
++// lat=55.79613, lon=49.113678). Значения нет или части не парсятся → 0,0.
+ func parseCoordinates(s string) (lat, lon float64) {
+ 	parts := strings.Split(s, ",")
+ 	if len(parts) != 2 {
+ 		return 0, 0
+ 	}
+ 	var err error
+-	lat, err = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
++	lon, err = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+ 	if err != nil {
+ 		return 0, 0
+ 	}
+-	lon, err = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
++	lat, err = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+ 	if err != nil {
+ 		return 0, 0
+ 	}
+diff --git a/parser/v2/internal/sources/yandex/parse_test.go b/parser/v2/internal/sources/yandex/parse_test.go
+index 38aeb4d..1920a84 100644
+--- a/parser/v2/internal/sources/yandex/parse_test.go
++++ b/parser/v2/internal/sources/yandex/parse_test.go
+@@ -22,16 +22,41 @@ func readFixture(t *testing.T, name string) string {
+ 	return string(b)
+ }
+ 
+-// TestParseList — полный разбор списка (бриф §Task 3): два сниппета с
+-// data-id, сниппет без data-id пропускается; все поля items[0] и items[1]
+-// сверяются с ожиданиями брифа дословно.
++// TestParseList — полный разбор списка (бриф §Task 3, разметка обновлена
++// живой сверкой Ф7 2026-12-04): сниппет — li.search-snippet-view >
++// div.search-snippet-view__body(data-object, data-id, data-coordinates) >
++// поля; data-coordinates — «lon,lat». Два сниппета с data-id, div.__body без
++// data-object пропускается, сниппет без data-id пропускается; все поля
++// items[0] и items[1] сверяются дословно.
+ func TestParseList(t *testing.T) {
+-	items, err := ParseList(readFixture(t, "list.html"))
++	// Структура скопирована с живого фрагмента yandex.com (Ф7); decoy —
++	// div.__body вне сниппета (такая разметка встречается на странице).
++	page := `<!DOCTYPE html><html><body><ul>
++<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-001" data-log-id="log-1" data-coordinates="49.1082,55.8721">
++  <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
++  <div class="search-business-snippet-view__address">ул. Салиха Батыева, 17</div>
++  <div class="business-rating-badge-view__rating-text">4.8</div>
++  <div class="business-rating-with-text-view__count">59 оценок</div>
++  <div class="search-business-snippet-view__category">Барбершоп</div>
++  <div class="search-business-snippet-view__category">Салон красоты</div>
++  <a class="link-overlay" href="/maps/org/barbershop_shokolad/123/"></a>
++</div></li>
++<div class="search-snippet-view__body" data-id="yndx-decoy" data-coordinates="1,2">
++  <div class="search-business-snippet-view__title">Кусок разметки вне списка</div>
++</div>
++<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-002" data-log-id="log-2">
++  <div class="search-business-snippet-view__title">Маникюрная студия Аймеди</div>
++</div></li>
++<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item">
++  <div class="search-business-snippet-view__title">Сниппет без идентификатора</div>
++</div></li>
++</ul></body></html>`
++	items, err := ParseList(page)
+ 	if err != nil {
+ 		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
+ 	}
+ 	if len(items) != 2 {
+-		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (сниппет без data-id пропускается)", len(items))
++		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (div без data-object и сниппет без data-id пропускаются)", len(items))
+ 	}
+ 
+ 	it := items[0]
+@@ -56,9 +81,9 @@ func TestParseList(t *testing.T) {
+ 	if len(it.Rubrics) != 2 || it.Rubrics[0] != "Барбершоп" || it.Rubrics[1] != "Салон красоты" {
+ 		t.Errorf("items[0].Rubrics = %q, ожидается [Барбершоп Салон красоты]", it.Rubrics)
+ 	}
+-	if it.CardURL != "https://yandex.ru/maps/org/barbershop_shokolad/123/" {
++	if it.CardURL != "https://yandex.com/maps/org/barbershop_shokolad/123/" {
+ 		t.Errorf("items[0].CardURL = %q, ожидается %q",
+-			it.CardURL, "https://yandex.ru/maps/org/barbershop_shokolad/123/")
++			it.CardURL, "https://yandex.com/maps/org/barbershop_shokolad/123/")
+ 	}
+ 
+ 	it = items[1]
+@@ -145,14 +170,17 @@ func TestParseListEmpty(t *testing.T) {
+ 
+ // TestParseListFormats — форматные варианты полей списка (бриф §Task 3):
+ // рейтинг с запятой → ParseFloat после замены на точку; число отзывов —
+-// первая последовательность цифр в тексте.
++// первая последовательность цифр в тексте; data-coordinates — «lon,lat»
++// (Ф7). Разметка — живая структура (Ф7, 2026-12-04): сниппет —
++// div.search-snippet-view__body(data-object, data-id, data-coordinates)
++// внутри li.search-snippet-view, как в TestParseList.
+ func TestParseListFormats(t *testing.T) {
+ 	page := `<html><body><ul>
+-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-010" data-coordinates="55.1,49.2">
++<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-010" data-coordinates="49.2,55.1">
+   <div class="search-business-snippet-view__title">Салон Пример</div>
+   <div class="business-rating-badge-view__rating-text">4,7</div>
+   <div class="business-rating-with-text-view__count">Отзывов: 132</div>
+-</li>
++</div></li>
+ </ul></body></html>`
+ 	items, err := ParseList(page)
+ 	if err != nil {
+@@ -161,12 +189,19 @@ func TestParseListFormats(t *testing.T) {
+ 	if len(items) != 1 {
+ 		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
+ 	}
++	if items[0].SourceID != "yndx-010" {
++		t.Errorf("SourceID = %q, ожидается %q", items[0].SourceID, "yndx-010")
++	}
+ 	if items[0].Rating != 4.7 {
+ 		t.Errorf("Rating = %v, ожидается 4.7 (запятая → точка)", items[0].Rating)
+ 	}
+ 	if items[0].Reviews != 132 {
+ 		t.Errorf("Reviews = %d, ожидается 132 (первая последовательность цифр)", items[0].Reviews)
+ 	}
++	if items[0].Lat != 55.1 || items[0].Lon != 49.2 {
++		t.Errorf("Lat/Lon = %v/%v, ожидается 55.1/49.2 (data-coordinates «lon,lat»)",
++			items[0].Lat, items[0].Lon)
++	}
+ }
+ 
+ // TestParseDetail — полный разбор карточки (бриф §Task 4): все поля сверяются
+diff --git a/parser/v2/internal/sources/yandex/testdata/detail.html b/parser/v2/internal/sources/yandex/testdata/detail.html
+index c78e969..db9b32e 100644
+--- a/parser/v2/internal/sources/yandex/testdata/detail.html
++++ b/parser/v2/internal/sources/yandex/testdata/detail.html
+@@ -4,7 +4,7 @@
+ <body>
+ <div class="org-page">
+ <script type="application/json" id="yandex-app-state">
+-{"reviews":{"general_rating":4.8,"general_review_count":59,"general_review_count_with_stars":3},
++{"ratingData":{"ratingCount":59,"ratingValue":4.8,"reviewCount":31},
+  "address":"ул. Салиха Батыева, 17",
+  "phones":[{"value":"+7 (917) 234-93-13"}],
+  "urls":["https://vk.com/shokolad","https://shokolad-kzn.ru","https://2gis.ru/shokolad"],
+diff --git a/parser/v2/internal/sources/yandex/yandex.go b/parser/v2/internal/sources/yandex/yandex.go
+index 6de19c7..46bda83 100644
+--- a/parser/v2/internal/sources/yandex/yandex.go
++++ b/parser/v2/internal/sources/yandex/yandex.go
+@@ -2,10 +2,15 @@
+ // и разбор HTML-страниц (ParseList/ParseDetail, Ф3 — parse.go/detail.go).
+ // Пакет чистый: I/O нет, сеть (fetch) — Ф4.
+ //
+-// Шаблоны — ФАКТ v1 (V2-SPEC §2, RECON §4):
++// Хост — живой факт Ф7 (2026-12-04): шаблон v1 был yandex.ru (V2-SPEC §2,
++// RECON §4), но с не-RU IP yandex.ru отдаёт 302 → yandex.com без SSR-списка;
++// yandex.com/maps/... отдаёт SSR с любого IP (проверено RU-IP и VPS), robots
++// yandex.com /maps/ разрешён. Используется финальный хост yandex.com
++// (map.yandex.com редиректит туда же), решение человека — Ф7, запись в
++// docs/DECISIONS.md, реестр PARITY §6:
+ //
+-//	list   https://yandex.ru/maps/{region}/{city_slug}/search/{query}/?page={n}
+-//	detail https://yandex.ru/maps/org/{slug}/{id}/
++//	list   https://yandex.com/maps/{region}/{city_slug}/search/{query}/?page={n}
++//	detail https://yandex.com/maps/org/{slug}/{id}/
+ //
+ // Кодирование query — url.QueryEscape (выбор v2; в эталоне v1 запросы уже
+ // приходят в URL-encoded виде, escape-набор совместим). Районные джобы (R6):
+@@ -17,10 +22,11 @@ import (
+ 	"strconv"
+ )
+ 
+-// ListURL собирает URL страницы списка по шаблону v1: query кодируется
+-// url.QueryEscape, параметр page присутствует всегда (включая 1).
++// ListURL собирает URL страницы списка по шаблону v1 (пути не менялись,
++// хост — yandex.com, живой факт Ф7): query кодируется url.QueryEscape,
++// параметр page присутствует всегда (включая 1).
+ func ListURL(region, citySlug, query string, page int) string {
+-	return "https://yandex.ru/maps/" + region + "/" + citySlug +
++	return "https://yandex.com/maps/" + region + "/" + citySlug +
+ 		"/search/" + url.QueryEscape(query) + "/?page=" + strconv.Itoa(page)
+ }
+ 
+@@ -36,7 +42,7 @@ func ListJobRef(rubric string, query string, page int) string {
+ }
+ 
+ // DetailURL собирает URL карточки организации (RECON §4: card_url
+-// начинается с /maps/org/ — шаблон вшит).
++// начинается с /maps/org/ — шаблон вшит; хост — yandex.com, живой факт Ф7).
+ func DetailURL(slug, id string) string {
+-	return "https://yandex.ru/maps/org/" + slug + "/" + id + "/"
++	return "https://yandex.com/maps/org/" + slug + "/" + id + "/"
+ }
+diff --git a/parser/v2/internal/sources/yandex/yandex_test.go b/parser/v2/internal/sources/yandex/yandex_test.go
+index 633ff35..e476f57 100644
+--- a/parser/v2/internal/sources/yandex/yandex_test.go
++++ b/parser/v2/internal/sources/yandex/yandex_test.go
+@@ -5,10 +5,11 @@ import "testing"
+ // Эталонные строки — ФАКТ v1 (V2-SPEC §2, RECON §4), вшиты в тест
+ // независимо от реализации; эталонные файлы v1 в тестах не читаются.
+ // %D0%B1%D0%B0... — «барбершоп» в url.QueryEscape (выбор v2 кодирования).
++// Хост — yandex.com (живой факт Ф7 2026-12-04: был yandex.ru, RECON §4).
+ 
+-// TestListURL — шаблон списка `https://yandex.ru/maps/{region}/{city}/
+-// search/{query}/?page={n}` (RECON §4): query кодируется QueryEscape,
+-// page присутствует всегда.
++// TestListURL — шаблон списка `https://yandex.com/maps/{region}/{city}/
++// search/{query}/?page={n}` (RECON §4, хост Ф7): query кодируется
++// QueryEscape, page присутствует всегда.
+ func TestListURL(t *testing.T) {
+ 	cases := []struct {
+ 		name             string
+@@ -18,13 +19,13 @@ func TestListURL(t *testing.T) {
+ 		want             string
+ 	}{
+ 		{"страница 2 — эталон брифа", "43", "kazan", "барбершоп", 2,
+-			"https://yandex.ru/maps/43/kazan/search/%D0%B1%D0%B0%D1%80%D0%B1%D0%B5%D1%80%D1%88%D0%BE%D0%BF/?page=2"},
++			"https://yandex.com/maps/43/kazan/search/%D0%B1%D0%B0%D1%80%D0%B1%D0%B5%D1%80%D1%88%D0%BE%D0%BF/?page=2"},
+ 		{"страница 1 — page присутствует всегда", "43", "kazan", "барбершоп", 1,
+-			"https://yandex.ru/maps/43/kazan/search/%D0%B1%D0%B0%D1%80%D0%B1%D0%B5%D1%80%D1%88%D0%BE%D0%BF/?page=1"},
++			"https://yandex.com/maps/43/kazan/search/%D0%B1%D0%B0%D1%80%D0%B1%D0%B5%D1%80%D1%88%D0%BE%D0%BF/?page=1"},
+ 		{"другой регион и город", "51", "makhachkala", "salon", 3,
+-			"https://yandex.ru/maps/51/makhachkala/search/salon/?page=3"},
++			"https://yandex.com/maps/51/makhachkala/search/salon/?page=3"},
+ 		{"пробел в запросе", "43", "kazan", "парикмахерские Вахитовский", 1,
+-			"https://yandex.ru/maps/43/kazan/search/%D0%BF%D0%B0%D1%80%D0%B8%D0%BA%D0%BC%D0%B0%D1%85%D0%B5%D1%80%D1%81%D0%BA%D0%B8%D0%B5+%D0%92%D0%B0%D1%85%D0%B8%D1%82%D0%BE%D0%B2%D1%81%D0%BA%D0%B8%D0%B9/?page=1"},
++			"https://yandex.com/maps/43/kazan/search/%D0%BF%D0%B0%D1%80%D0%B8%D0%BA%D0%BC%D0%B0%D1%85%D0%B5%D1%80%D1%81%D0%BA%D0%B8%D0%B5+%D0%92%D0%B0%D1%85%D0%B8%D1%82%D0%BE%D0%B2%D1%81%D0%BA%D0%B8%D0%B9/?page=1"},
+ 	}
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t *testing.T) {
+@@ -36,10 +37,10 @@ func TestListURL(t *testing.T) {
+ 	}
+ }
+ 
+-// TestDetailURL — шаблон карточки `https://yandex.ru/maps/org/{slug}/{id}/`
+-// (RECON §4, card_url): ведущий слэш в конце — часть шаблона.
++// TestDetailURL — шаблон карточки `https://yandex.com/maps/org/{slug}/{id}/`
++// (RECON §4, card_url; хост Ф7): ведущий слэш в конце — часть шаблона.
+ func TestDetailURL(t *testing.T) {
+-	const want = "https://yandex.ru/maps/org/izumrud/941756377/"
++	const want = "https://yandex.com/maps/org/izumrud/941756377/"
+ 	if got := DetailURL("izumrud", "941756377"); got != want {
+ 		t.Errorf("DetailURL(%q, %q) = %s, ожидалось %s", "izumrud", "941756377", got, want)
+ 	}

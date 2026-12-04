@@ -1,0 +1,3 @@
+ docs/PARITY.md                           |  6 +++---
+ parser/v2/internal/export/golden_test.go | 16 ++++++++++------
+ 2 files changed, 13 insertions(+), 9 deletions(-)

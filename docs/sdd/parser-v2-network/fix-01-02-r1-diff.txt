@@ -1,0 +1,121 @@
+diff --git a/parser/v2/internal/fetch/fetch.go b/parser/v2/internal/fetch/fetch.go
+index c29a3c7..716510a 100644
+--- a/parser/v2/internal/fetch/fetch.go
++++ b/parser/v2/internal/fetch/fetch.go
+@@ -145,22 +145,25 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, handle func(body stri
+ 		}
+ 		if n > 1 {
+ 			// Бэкофф-пауза перед повторной попыткой N: TimeoutMS*(N-1).
+ 			if err := c.pause(ctx, time.Duration(c.opts.TimeoutMS*(n-1))*time.Millisecond); err != nil {
+ 				return fmt.Errorf("fetch %s: %w", rawURL, err)
+ 			}
+ 		}
+ 
+ 		body, err := c.Get(ctx, rawURL)
+ 		if err != nil {
+-			// Отмена/истечение ctx — не причина для ретрая.
+-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
++			// Отмена/истечение решается по состоянию ctx вызывающего, а не
++			// по ошибке Get: Client.Timeout оборачивает свой таймаут как
++			// context.DeadlineExceeded — это обычный таймаут запроса,
++			// ретраебельный (RECON §1).
++			if err := ctx.Err(); err != nil {
+ 				return fmt.Errorf("fetch %s: %w", rawURL, err)
+ 			}
+ 			var se *statusError
+ 			if errors.As(err, &se) {
+ 				if se.code < 500 {
+ 					return err // прочие 4xx — не ретраебельно
+ 				}
+ 				lastErr = err // 5xx — ретраебельно
+ 				continue
+ 			}
+diff --git a/parser/v2/internal/fetch/fetch_test.go b/parser/v2/internal/fetch/fetch_test.go
+index 2625eba..ab76247 100644
+--- a/parser/v2/internal/fetch/fetch_test.go
++++ b/parser/v2/internal/fetch/fetch_test.go
+@@ -31,20 +31,25 @@ func noSleep(time.Duration) {}
+ // вызывающий h для каждого из них.
+ func counterServer(h func(n int32, w http.ResponseWriter, r *http.Request)) (*httptest.Server, *int32) {
+ 	var calls int32
+ 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		n := atomic.AddInt32(&calls, 1)
+ 		h(n, w, r)
+ 	}))
+ 	return srv, &calls
+ }
+ 
++// rtFunc — RoundTripper из функции: инъекция сетевых ошибок без сети.
++type rtFunc func(*http.Request) (*http.Response, error)
++
++func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
++
+ func TestGet_BodyOK(t *testing.T) {
+ 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		fmt.Fprint(w, "ok-body")
+ 	}))
+ 	defer srv.Close()
+ 
+ 	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000}, noSleep)
+ 	body, err := c.Get(context.Background(), srv.URL+"/ok")
+ 	if err != nil {
+ 		t.Fatalf("Get: %v", err)
+@@ -310,20 +315,58 @@ func TestFetch_RetriesZero(t *testing.T) {
+ 		t.Fatalf("err = %v, want %q", err, want)
+ 	}
+ 	if got := atomic.LoadInt32(calls); got != 1 {
+ 		t.Fatalf("server calls = %d, want 1", got)
+ 	}
+ 	if len(rec.pauses) != 1 {
+ 		t.Fatalf("pauses count = %d, want 1 (no backoff) (%v)", len(rec.pauses), rec.pauses)
+ 	}
+ }
+ 
++func TestFetch_ClientTimeoutRetried(t *testing.T) {
++	// Client.Timeout оборачивает свой таймаут как context.DeadlineExceeded
++	// (видно и по ошибке «(Client.Timeout exceeded …)»): это НЕ отмена ctx
++	// вызывающего — Fetch обязан ретраить и завершиться форматом
++	// «fetch … after retries: get …» (RECON §1), а не прерваться сразу.
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		t.Error("transport-based client must not hit the server")
++	}))
++	defer srv.Close()
++
++	rec := &sleepRecorder{}
++	c := NewWithNowSleep(Options{TimeoutMS: 1000, DelayMS: 0, JitterMS: 0, Retries: 2}, rec.sleep)
++	// Transport вместо сети: Do обернёт ошибку в url.Error — та же форма,
++	// что у реального Client.Timeout («Get "url": context deadline
++	// exceeded …»), и errors.Is(err, context.DeadlineExceeded) тоже true.
++	c.httpClient = &http.Client{
++		Timeout: time.Duration(c.opts.TimeoutMS) * time.Millisecond,
++		Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
++			return nil, context.DeadlineExceeded
++		}),
++	}
++	err := c.Fetch(context.Background(), srv.URL, func(body string) error {
++		t.Error("handle must not be called on network timeout")
++		return nil
++	})
++	if err == nil {
++		t.Fatal("want error after retries exhausted, got nil")
++	}
++	want := fmt.Sprintf("fetch %s after retries: get %s: Get %q: context deadline exceeded", srv.URL, srv.URL, srv.URL)
++	if err.Error() != want {
++		t.Fatalf("err = %q, want %q", err.Error(), want)
++	}
++	// Все Retries+1 попыток сделаны (таймаут ретраится): 3 rate-паузы + 2 бэкоффа.
++	if len(rec.pauses) != 5 {
++		t.Fatalf("pauses count = %d, want 5 (%v)", len(rec.pauses), rec.pauses)
++	}
++}
++
+ func TestFetch_CtxCancelledBeforeCall(t *testing.T) {
+ 	srv, calls := counterServer(func(n int32, w http.ResponseWriter, r *http.Request) {
+ 		t.Error("no network activity expected")
+ 	})
+ 	defer srv.Close()
+ 
+ 	ctx, cancel := context.WithCancel(context.Background())
+ 	cancel()
+ 
+ 	rec := &sleepRecorder{}

@@ -1,0 +1,633 @@
+diff --git a/parser/v2/go.mod b/parser/v2/go.mod
+index f25ab06..7912794 100644
+--- a/parser/v2/go.mod
++++ b/parser/v2/go.mod
+@@ -1,20 +1,21 @@
+ module evanora/parser/v2
+ 
+ go 1.27
+ 
+ require (
++	golang.org/x/net v0.63.0
+ 	gopkg.in/yaml.v3 v3.0.1
+ 	modernc.org/sqlite v1.34.5
+ )
+ 
+ require (
+ 	github.com/dustin/go-humanize v1.0.1 // indirect
+ 	github.com/google/uuid v1.6.0 // indirect
+ 	github.com/mattn/go-isatty v0.0.20 // indirect
+ 	github.com/ncruces/go-strftime v0.1.9 // indirect
+ 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+-	golang.org/x/sys v0.22.0 // indirect
++	golang.org/x/sys v0.50.0 // indirect
+ 	modernc.org/libc v1.55.3 // indirect
+ 	modernc.org/mathutil v1.6.0 // indirect
+ 	modernc.org/memory v1.8.0 // indirect
+ )
+diff --git a/parser/v2/go.sum b/parser/v2/go.sum
+index fdcee29..55ca95b 100644
+--- a/parser/v2/go.sum
++++ b/parser/v2/go.sum
+@@ -1,24 +1,49 @@
+ github.com/dustin/go-humanize v1.0.1 h1:GzkhY7T5VNhEkwH0PVJgjz+fX1rhBrR7pRT3mDkpeCY=
+ github.com/dustin/go-humanize v1.0.1/go.mod h1:Mu1zIs6XwVuF/gI1OepvI0qD18qycQx+mFykh5fBlto=
++github.com/google/pprof v0.0.0-20240409012703-83162a5b38cd h1:gbpYu9NMq8jhDVbvlGkMFWCjLFlqqEZjEmObmhUy6Vo=
++github.com/google/pprof v0.0.0-20240409012703-83162a5b38cd/go.mod h1:kf6iHlnVGwgKolg33glAes7Yg/8iWP8ukqeldJSO7jw=
+ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+ github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+ github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
+ github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
+ github.com/ncruces/go-strftime v0.1.9 h1:bY0MQC28UADQmHmaF5dgpLmImcShSi2kHU9XLdhx/f4=
+ github.com/ncruces/go-strftime v0.1.9/go.mod h1:Fwc5htZGVVkseilnfgOVb9mKy6w1naJmn9CehxcKcls=
+ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
+ github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
++golang.org/x/mod v0.16.0 h1:QX4fJ0Rr5cPQCF7O9lh9Se4pmwfwskqZfq5moyldzic=
++golang.org/x/mod v0.16.0/go.mod h1:hTbmBsO62+eylJbnUtE2MGJUyE7QWk4xUqPFrRgJ+7c=
++golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
++golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
+ golang.org/x/sys v0.6.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.22.0 h1:RI27ohtqKCnwULzJLqkv897zojh5/DwS/ENaMzUOaWI=
+-golang.org/x/sys v0.22.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
++golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
++golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
++golang.org/x/tools v0.19.0 h1:tfGCXNR1OsFG+sVdLAitlpjAvD/I6dHDKnYrpEZUHkw=
++golang.org/x/tools v0.19.0/go.mod h1:qoJWxmGSIBmAeriMx19ogtrEPrGtDbPK634QFIcLAhc=
++gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
+ gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
+ gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
+ gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
++modernc.org/cc/v4 v4.21.4 h1:3Be/Rdo1fpr8GrQ7IVw9OHtplU4gWbb+wNgeoBMmGLQ=
++modernc.org/cc/v4 v4.21.4/go.mod h1:HM7VJTZbUCR3rV8EYBi9wxnJ0ZBRiGE5OeGXNA0IsLQ=
++modernc.org/ccgo/v4 v4.19.2 h1:lwQZgvboKD0jBwdaeVCTouxhxAyN6iawF3STraAal8Y=
++modernc.org/ccgo/v4 v4.19.2/go.mod h1:ysS3mxiMV38XGRTTcgo0DQTeTmAO4oCmJl1nX9VFI3s=
++modernc.org/fileutil v1.3.0 h1:gQ5SIzK3H9kdfai/5x41oQiKValumqNTDXMvKo62HvE=
++modernc.org/fileutil v1.3.0/go.mod h1:XatxS8fZi3pS8/hKG2GH/ArUogfxjpEKs3Ku3aK4JyQ=
++modernc.org/gc/v2 v2.4.1 h1:9cNzOqPyMJBvrUipmynX0ZohMhcxPtMccYgGOJdOiBw=
++modernc.org/gc/v2 v2.4.1/go.mod h1:wzN5dK1AzVGoH6XOzc3YZ+ey/jPgYHLuVckd62P0GYU=
+ modernc.org/libc v1.55.3 h1:AzcW1mhlPNrRtjS5sS+eW2ISCgSOLLNyFzRh/V3Qj/U=
+ modernc.org/libc v1.55.3/go.mod h1:qFXepLhz+JjFThQ4kzwzOjA/y/artDeg+pcYnY+Q83w=
+ modernc.org/mathutil v1.6.0 h1:fRe9+AmYlaej+64JsEEhoWuAYBkOtQiMEU7n/XgfYi4=
+ modernc.org/mathutil v1.6.0/go.mod h1:Ui5Q9q1TR2gFm0AQRqQUaBWFLAhQpCwNcuhBOSedWPo=
+ modernc.org/memory v1.8.0 h1:IqGTL6eFMaDZZhEWwcREgeMXYwmW83LYW8cROZYkg+E=
+ modernc.org/memory v1.8.0/go.mod h1:XPZ936zp5OMKGWPqbD3JShgd/ZoQ7899TUuQqxY+peU=
++modernc.org/opt v0.1.3 h1:3XOZf2yznlhC+ibLltsDGzABUGVx8J6pnFMS3E4dcq4=
++modernc.org/opt v0.1.3/go.mod h1:WdSiB5evDcignE70guQKxYUl14mgWtbClRi5wmkkTX0=
++modernc.org/sortutil v1.2.0 h1:jQiD3PfS2REGJNzNCMMaLSp/wdMNieTbKX920Cqdgqc=
++modernc.org/sortutil v1.2.0/go.mod h1:TKU2s7kJMf1AE84OoiGppNHJwvB753OYfNl2WRb++Ss=
+ modernc.org/sqlite v1.34.5 h1:Bb6SR13/fjp15jt70CL4f18JIN7p7dnMExd+UFnF15g=
+ modernc.org/sqlite v1.34.5/go.mod h1:YLuNmX9NKs8wRNK2ko1LW1NGYcc9FkBO69JOt1AR9JE=
++modernc.org/strutil v1.2.0 h1:agBi9dp1I+eOnxXeiZawM8F4LawKv4NzGWSaLfyeNZA=
++modernc.org/strutil v1.2.0/go.mod h1:/mdcBmfOibveCTBxUl5B5l6W+TTH1FXPLHZE6bTosX0=
++modernc.org/token v1.1.0 h1:Xl7Ap9dKaEs5kLoOQeQmPWevfnk/DM5qcLcYlA8ys6Y=
++modernc.org/token v1.1.0/go.mod h1:UGzOrNV1mAFSEB63lOFHIpNRUVMvYTc6yu1SMY/XTDM=
+diff --git a/parser/v2/internal/sources/cardjson/cardjson.go b/parser/v2/internal/sources/cardjson/cardjson.go
+new file mode 100644
+index 0000000..9026b64
+--- /dev/null
++++ b/parser/v2/internal/sources/cardjson/cardjson.go
+@@ -0,0 +1,88 @@
++// Package cardjson — общие регэкспы встроенного JSON карточек v2 (Ф3).
++//
++// Регэкспы — ФАКТ бинарника v1, RECON §4, взяты дословно. Захваты сырые:
++// JSON-эскейпы (\", \uXXXX) не разворачиваются — выбор v2, регистрируется в
++// PARITY на этапе Task 11, живая сверка Ф7. Пакет не выполняет I/O и не
++// импортирует net/http: функции принимают строку HTML, сеть — Ф4.
++package cardjson
++
++import (
++	"regexp"
++	"strconv"
++)
++
++var (
++	// reviewsRe — блок reviews: general_rating + general_review_count.
++	// Третий захват (general_review_count_with_stars) есть в регэкспе v1
++	// и игнорируется.
++	reviewsRe = regexp.MustCompile(`"reviews"\s*:\s*\{\s*"general_rating"\s*:\s*([0-9.]+)\s*,\s*"general_review_count"\s*:\s*(\d+)(?:\s*,\s*"general_review_count_with_stars"\s*:\s*(\d+))?`)
++	// addressRe — значение поля address.
++	addressRe = regexp.MustCompile(`"address"\s*:\s*"([^"]+)"`)
++	// phonesRe — внутренности массива phones (однострочный (?s)).
++	phonesRe = regexp.MustCompile(`(?s)"phones"\s*:\s*\[(.*?)\]`)
++	// urlsRe — содержимое массива urls: список строк-элементов через запятую.
++	urlsRe = regexp.MustCompile(`(?s)"urls"\s*:\s*\[((?:\s*"[^"]*"\s*,?)*)\]`)
++	// urlItemRe — элемент массива urls.
++	urlItemRe = regexp.MustCompile(`"([^"]+)"`)
++	// phoneObjectRe — объект внутри блока phones.
++	phoneObjectRe = regexp.MustCompile(`\{[^{}]*\}`)
++)
++
++// ReviewsBlock извлекает рейтинг и число отзывов из блока reviews.
++// Блока нет или число не парсится → (0, 0, false).
++func ReviewsBlock(pageHTML string) (rating float64, reviews int, ok bool) {
++	m := reviewsRe.FindStringSubmatch(pageHTML)
++	if m == nil {
++		return 0, 0, false
++	}
++	r, err := strconv.ParseFloat(m[1], 64)
++	if err != nil {
++		return 0, 0, false
++	}
++	c, err := strconv.Atoi(m[2])
++	if err != nil {
++		return 0, 0, false
++	}
++	return r, c, true
++}
++
++// Address извлекает значение поля address (сырой захват, без разворота
++// JSON-эскейпов). Блока нет → пустая строка.
++func Address(pageHTML string) string {
++	m := addressRe.FindStringSubmatch(pageHTML)
++	if m == nil {
++		return ""
++	}
++	return m[1]
++}
++
++// PhonesBlock возвращает внутренности массива phones целиком (текст между
++// [ и ]). Блока нет → ok=false.
++func PhonesBlock(pageHTML string) (block string, ok bool) {
++	m := phonesRe.FindStringSubmatch(pageHTML)
++	if m == nil {
++		return "", false
++	}
++	return m[1], true
++}
++
++// URLList извлекает строки из массива urls в порядке документа. Блока нет →
++// nil.
++func URLList(pageHTML string) []string {
++	m := urlsRe.FindStringSubmatch(pageHTML)
++	if m == nil {
++		return nil
++	}
++	items := urlItemRe.FindAllStringSubmatch(m[1], -1)
++	out := make([]string, 0, len(items))
++	for _, it := range items {
++		out = append(out, it[1])
++	}
++	return out
++}
++
++// PhoneObjects выделяет объекты \{[^{}]*\} из блока phones. Объектов нет →
++// nil.
++func PhoneObjects(block string) []string {
++	return phoneObjectRe.FindAllString(block, -1)
++}
+diff --git a/parser/v2/internal/sources/cardjson/cardjson_test.go b/parser/v2/internal/sources/cardjson/cardjson_test.go
+new file mode 100644
+index 0000000..6ae08c3
+--- /dev/null
++++ b/parser/v2/internal/sources/cardjson/cardjson_test.go
+@@ -0,0 +1,109 @@
++package cardjson
++
++import (
++	"strings"
++	"testing"
++)
++
++// Тестовые значения - бриф Ф3 Tasks 1+2 (синтетический JSON, без сети и
++// эталонной БД).
++
++const pageHTML = `{"reviews":{"general_rating":4.8,"general_review_count":59,` +
++	`"general_review_count_with_stars":3},"address":"ул. Баумана, 44",` +
++	`"phones":[{"value":"+7 (917) 234-93-13"}],` +
++	`"urls":["https://vk.com/x","https://foo.ru"]}`
++
++// TestReviewsBlock - блок reviews разбирается: рейтинг и число отзывов;
++// третий захват (general_review_count_with_stars) есть в регэкспе v1 и
++// игнорируется (бриф §Task 2, RECON §4).
++func TestReviewsBlock(t *testing.T) {
++	rating, reviews, ok := ReviewsBlock(pageHTML)
++	if !ok {
++		t.Fatal("ReviewsBlock: ok = false, ожидается true")
++	}
++	if rating != 4.8 {
++		t.Errorf("ReviewsBlock: rating = %v, ожидается 4.8", rating)
++	}
++	if reviews != 59 {
++		t.Errorf("ReviewsBlock: reviews = %d, ожидается 59", reviews)
++	}
++}
++
++// TestReviewsBlockNegative - строки без блока: (0, 0, false) (бриф §Task 2).
++func TestReviewsBlockNegative(t *testing.T) {
++	rating, reviews, ok := ReviewsBlock(`{"foo":1}`)
++	if ok || rating != 0 || reviews != 0 {
++		t.Errorf("ReviewsBlock без блока = (%v, %d, %v), ожидается (0, 0, false)",
++			rating, reviews, ok)
++	}
++}
++
++// TestAddress - адрес извлекается по регэкспу v1 (бриф §Task 2, RECON §4).
++func TestAddress(t *testing.T) {
++	if got := Address(pageHTML); got != "ул. Баумана, 44" {
++		t.Errorf("Address = %q, ожидается %q", got, "ул. Баумана, 44")
++	}
++	if got := Address(`{"foo":1}`); got != "" {
++		t.Errorf("Address без блока = %q, ожидается пустая строка", got)
++	}
++}
++
++// TestPhonesBlock - PhonesBlock даёт внутренности массива phones целиком:
++// ok==true, блок содержит объект телефона (бриф §Task 2).
++func TestPhonesBlock(t *testing.T) {
++	block, ok := PhonesBlock(pageHTML)
++	if !ok {
++		t.Fatal("PhonesBlock: ok = false, ожидается true")
++	}
++	want := `{"value":"+7 (917) 234-93-13"}`
++	if !strings.Contains(block, want) {
++		t.Errorf("PhonesBlock = %q, не содержит %q", block, want)
++	}
++	if _, ok := PhonesBlock(`{"foo":1}`); ok {
++		t.Error("PhonesBlock без блока: ok = true, ожидается false")
++	}
++}
++
++// TestURLList - ссылки из массива urls в порядке документа (бриф §Task 2).
++func TestURLList(t *testing.T) {
++	want := []string{"https://vk.com/x", "https://foo.ru"}
++	got := URLList(pageHTML)
++	if len(got) != len(want) {
++		t.Fatalf("URLList = %v (%d), ожидается %v (%d)", got, len(got), want, len(want))
++	}
++	for i, u := range want {
++		if got[i] != u {
++			t.Errorf("URLList[%d] = %q, ожидается %q", i, got[i], u)
++		}
++	}
++	if got := URLList(`{"foo":1}`); got != nil {
++		t.Errorf("URLList без блока = %v, ожидается nil", got)
++	}
++}
++
++// TestPhoneObjects - PhoneObjects выделяет объекты \{[^{}]*\} из блока phones.
++func TestPhoneObjects(t *testing.T) {
++	block, _ := PhonesBlock(pageHTML)
++	objs := PhoneObjects(block)
++	if len(objs) != 1 {
++		t.Fatalf("PhoneObjects = %d объектов, ожидается 1", len(objs))
++	}
++	if objs[0] != `{"value":"+7 (917) 234-93-13"}` {
++		t.Errorf("PhoneObjects[0] = %q, ожидается %q", objs[0], `{"value":"+7 (917) 234-93-13"}`)
++	}
++	// Негатив: пустая строка → 0 объектов (бриф §Task 2).
++	if got := PhoneObjects(""); len(got) != 0 {
++		t.Errorf("PhoneObjects(\"\") = %v, ожидается 0 объектов", got)
++	}
++}
++
++// TestRawCaptures - захваты сырые: JSON-эскейпы (\", \uXXXX) не разворачиваются
++// (выбор v2, бриф §Task 2). Адрес с \uXXXX-эскейпами вернётся как есть,
++// без декодирования в кириллицу.
++func TestRawCaptures(t *testing.T) {
++	page := `{"address":"\u041c\u0423\u041f"}`
++	want := `\u041c\u0423\u041f`
++	if got := Address(page); got != want {
++		t.Errorf("Address = %q, ожидается сырой захват %q", got, want)
++	}
++}
+diff --git a/parser/v2/internal/sources/dom/dom.go b/parser/v2/internal/sources/dom/dom.go
+new file mode 100644
+index 0000000..07ea2e5
+--- /dev/null
++++ b/parser/v2/internal/sources/dom/dom.go
+@@ -0,0 +1,124 @@
++// Package dom — обход HTML-дерева для парсера v2 (Ф3): парсинг страницы и
++// предикаты поиска узлов на golang.org/x/net/html.
++//
++// Решение §10: goquery/cascadia НЕ используются — голое дерево x/net/html с
++// простыми предикатами-функциями. Пакет не выполняет I/O и не импортирует
++// net/http: Parse принимает строку HTML, сеть — Ф4. Мусорный HTML ошибкой не
++// считается — html.Parse чинит его сам.
++package dom
++
++import (
++	"strings"
++
++	"golang.org/x/net/html"
++)
++
++// Parse разбирает страницу в дерево x/net/html. Мусорный HTML ошибкой не
++// считается: html.Parse восстанавливает документ сам (ошибка — только от
++// ридера, у строки её не бывает).
++func Parse(pageHTML string) (*html.Node, error) {
++	return html.Parse(strings.NewReader(pageHTML))
++}
++
++// FindAll возвращает всех потомков (включая сам root), подходящих под pred,
++// в порядке документа. Пустое дерево → nil.
++func FindAll(root *html.Node, pred func(*html.Node) bool) []*html.Node {
++	var out []*html.Node
++	var walk func(n *html.Node)
++	walk = func(n *html.Node) {
++		if n == nil {
++			return
++		}
++		if pred(n) {
++			out = append(out, n)
++		}
++		for c := n.FirstChild; c != nil; c = c.NextSibling {
++			walk(c)
++		}
++	}
++	if root != nil {
++		walk(root)
++	}
++	return out
++}
++
++// FindFirst возвращает первый в порядке документа узел, подходящий под pred,
++// или nil, если совпадений нет.
++func FindFirst(root *html.Node, pred func(*html.Node) bool) *html.Node {
++	for _, n := range FindAll(root, pred) {
++		return n
++	}
++	return nil
++}
++
++// Elements возвращает потомков (включая root) с тегом tag, в порядке
++// документа. tag сравнивается как есть (в дереве x/net/html имена тегов
++// уже в нижнем регистре).
++func Elements(root *html.Node, tag string) []*html.Node {
++	return FindAll(root, WithTag(tag))
++}
++
++// HasClass проверяет наличие точного слова class в атрибуте class узла:
++// значение разбивается по пробелам, префиксы и подстроки не считаются
++// совпадением ("search-snippet-view2" не содержит "search-snippet-view").
++func HasClass(n *html.Node, class string) bool {
++	for _, a := range n.Attr {
++		if a.Key == "class" {
++			for _, w := range strings.Fields(a.Val) {
++				if w == class {
++					return true
++				}
++			}
++		}
++	}
++	return false
++}
++
++// Attr возвращает значение атрибута key узла или пустую строку, если узла
++// нет или атрибута нет.
++func Attr(n *html.Node, key string) string {
++	if n == nil {
++		return ""
++	}
++	for _, a := range n.Attr {
++		if a.Key == key {
++			return a.Val
++		}
++	}
++	return ""
++}
++
++// Text конкатенирует данные всех текстовых потомков узла без чистки
++// (пробелы, переводы строк сохраняются как есть).
++func Text(n *html.Node) string {
++	var b strings.Builder
++	var walk func(n *html.Node)
++	walk = func(n *html.Node) {
++		if n == nil {
++			return
++		}
++		if n.Type == html.TextNode {
++			b.WriteString(n.Data)
++		}
++		for c := n.FirstChild; c != nil; c = c.NextSibling {
++			walk(c)
++		}
++	}
++	walk(n)
++	return b.String()
++}
++
++// WithTag — предикат: узел-элемент с тегом tag.
++func WithTag(tag string) func(*html.Node) bool {
++	return func(n *html.Node) bool {
++		return n.Type == html.ElementNode && n.Data == tag
++	}
++}
++
++// WithTagClass — предикат: узел-элемент с тегом tag, у которого в class есть
++// точное слово class.
++func WithTagClass(tag, class string) func(*html.Node) bool {
++	return func(n *html.Node) bool {
++		return n.Type == html.ElementNode && n.Data == tag && HasClass(n, class)
++	}
++}
+diff --git a/parser/v2/internal/sources/dom/dom_test.go b/parser/v2/internal/sources/dom/dom_test.go
+new file mode 100644
+index 0000000..9c54cb4
+--- /dev/null
++++ b/parser/v2/internal/sources/dom/dom_test.go
+@@ -0,0 +1,205 @@
++package dom
++
++import "testing"
++
++// Тестовые значения - бриф Ф3 Tasks 1+2 (синтетический HTML, без сети и эталонной БД).
++
++const pageHTML = `<ul><li class="a b">X</li></ul>`
++
++// TestParseFindFirstText - Parse → FindFirst по WithTagClass("li","b") находит
++// узел, Text()=="X" (бриф §Task 1, шаг 1).
++func TestParseFindFirstText(t *testing.T) {
++	root, err := Parse(pageHTML)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	n := FindFirst(root, WithTagClass("li", "b"))
++	if n == nil {
++		t.Fatal("FindFirst: узел li.b не найден")
++	}
++	if got := Text(n); got != "X" {
++		t.Errorf("Text = %q, ожидается %q", got, "X")
++	}
++}
++
++// TestHasClass - class-атрибут разбит по пробелам, точное слово:
++// "search-snippet-view2" НЕ содержит слова "search-snippet-view" (бриф §Task 1).
++func TestHasClass(t *testing.T) {
++	root, err := Parse(pageHTML)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	li := FindFirst(root, WithTag("li"))
++	if li == nil {
++		t.Fatal("FindFirst: узел li не найден")
++	}
++	for _, c := range []string{"a", "b"} {
++		if !HasClass(li, c) {
++			t.Errorf("HasClass(li, %q) = false, ожидается true", c)
++		}
++	}
++	if HasClass(li, "c") {
++		t.Error(`HasClass(li, "c") = true, ожидается false`)
++	}
++	// Точное слово: префикс другого слова не считается совпадением.
++	doc := `<div class="search-snippet-view2"></div>`
++	root2, err := Parse(doc)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	div := FindFirst(root2, WithTag("div"))
++	if div == nil {
++		t.Fatal("FindFirst: узел div не найден")
++	}
++	if HasClass(div, "search-snippet-view") {
++		t.Error(`HasClass: "search-snippet-view2" содержит "search-snippet-view" — должно быть точное слово`)
++	}
++	if !HasClass(div, "search-snippet-view2") {
++		t.Error(`HasClass: "search-snippet-view2" не найдено как точное слово`)
++	}
++	// Без class-атрибута.
++	doc3 := `<div></div>`
++	root3, err := Parse(doc3)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	div3 := FindFirst(root3, WithTag("div"))
++	if div3 != nil && HasClass(div3, "a") {
++		t.Error(`HasClass: узел без class-атрибута не должен содержать классов`)
++	}
++}
++
++// TestAttr - Attr nil-безопасен: узла нет или атрибута нет → "" (бриф §Task 1).
++func TestAttr(t *testing.T) {
++	root, err := Parse(pageHTML)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	li := FindFirst(root, WithTag("li"))
++	if li == nil {
++		t.Fatal("FindFirst: узел li не найден")
++	}
++	if got := Attr(li, "class"); got != "a b" {
++		t.Errorf("Attr(li, class) = %q, ожидается %q", got, "a b")
++	}
++	if got := Attr(li, "id"); got != "" {
++		t.Errorf("Attr(li, id) = %q, ожидается пустая строка (атрибута нет)", got)
++	}
++	if got := Attr(nil, "class"); got != "" {
++		t.Errorf("Attr(nil, class) = %q, ожидается пустая строка (узла нет)", got)
++	}
++}
++
++// TestParseGarbage - мусорный HTML не должен приводить к панике; мусор ошибкой
++// не считается (бриф §Task 1: html.Parse всё чинит сам).
++func TestParseGarbage(t *testing.T) {
++	root, err := Parse("<<<")
++	if err != nil {
++		t.Fatalf("Parse(<<<): неожиданная ошибка: %v", err)
++	}
++	if root == nil {
++		t.Fatal("Parse(<<<): корень nil")
++	}
++}
++
++// TestFindAllEmptyTree - FindAll на пустом дереве даёт 0 узлов (бриф §Task 1).
++func TestFindAllEmptyTree(t *testing.T) {
++	if got := FindAll(nil, WithTag("li")); len(got) != 0 {
++		t.Errorf("FindAll(nil, ...) = %d узлов, ожидается 0", len(got))
++	}
++}
++
++// TestFindAllOrderAndRoot - FindAll обходит всех потомков в порядке документа,
++// включая сам root.
++func TestFindAllOrderAndRoot(t *testing.T) {
++	root, err := Parse(`<div><p>a</p><p>b</p></div>`)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	all := FindAll(root, WithTag("p"))
++	if len(all) != 2 {
++		t.Fatalf("FindAll: %d узлов, ожидается 2", len(all))
++	}
++	if got := Text(all[0]); got != "a" {
++		t.Errorf("FindAll[0].Text = %q, ожидается %q (порядок документа)", got, "a")
++	}
++	if got := Text(all[1]); got != "b" {
++		t.Errorf("FindAll[1].Text = %q, ожидается %q (порядок документа)", got, "b")
++	}
++	// Root сам подходит под предикат.
++	div := FindFirst(root, WithTag("div"))
++	if len(FindAll(div, WithTag("div"))) != 1 {
++		t.Error("FindAll: сам root, подходящий под предикат, не включён")
++	}
++}
++
++// TestElements - Elements возвращает потомков с тегом tag в порядке документа.
++func TestElements(t *testing.T) {
++	root, err := Parse(`<ul><li>1</li><li>2</li></ul>`)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	lis := Elements(root, "li")
++	if len(lis) != 2 {
++		t.Fatalf("Elements(li) = %d узлов, ожидается 2", len(lis))
++	}
++	if got := Text(lis[0]); got != "1" {
++		t.Errorf("Elements[0].Text = %q, ожидается %q", got, "1")
++	}
++	if got := Text(lis[1]); got != "2" {
++		t.Errorf("Elements[1].Text = %q, ожидается %q", got, "2")
++	}
++	if got := Elements(root, "div"); len(got) != 0 {
++		t.Errorf("Elements(div) = %d узлов, ожидается 0", len(got))
++	}
++	if got := Elements(nil, "li"); len(got) != 0 {
++		t.Errorf("Elements(nil, ...) = %d узлов, ожидается 0", len(got))
++	}
++}
++
++// TestFindFirstNoMatch - FindFirst без совпадения даёт nil (бриф §Task 1).
++func TestFindFirstNoMatch(t *testing.T) {
++	root, err := Parse(pageHTML)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	if n := FindFirst(root, WithTag("table")); n != nil {
++		t.Error("FindFirst(table) вернул узел, ожидается nil")
++	}
++	if n := FindFirst(nil, WithTag("li")); n != nil {
++		t.Error("FindFirst(nil, ...) вернул узел, ожидается nil")
++	}
++}
++
++// TestWithTagClass - предикат требует и тег, и класс одновременно.
++func TestWithTagClass(t *testing.T) {
++	root, err := Parse(`<ul><li class="a">1</li><li class="b">2</li><p class="b">3</p></ul>`)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	n := FindFirst(root, WithTagClass("li", "b"))
++	if n == nil {
++		t.Fatal("FindFirst(li.b): узел не найден")
++	}
++	if got := Text(n); got != "2" {
++		t.Errorf("WithTagClass нашёл %q, ожидается li с текстом %q (не p.b)", got, "2")
++	}
++	if n := FindFirst(root, WithTagClass("li", "c")); n != nil {
++		t.Error("WithTagClass(li, c): лишний узел, ожидается nil")
++	}
++}
++
++// TestText - конкатенация текстовых потомков без чистки (пробелы сохраняются).
++func TestText(t *testing.T) {
++	root, err := Parse(`<p>  a <b>b</b> c  </p>`)
++	if err != nil {
++		t.Fatalf("Parse: неожиданная ошибка: %v", err)
++	}
++	p := FindFirst(root, WithTag("p"))
++	if p == nil {
++		t.Fatal("FindFirst: узел p не найден")
++	}
++	if got := Text(p); got != "  a b c  " {
++		t.Errorf("Text = %q, ожидается %q (без чистки)", got, "  a b c  ")
++	}
++}

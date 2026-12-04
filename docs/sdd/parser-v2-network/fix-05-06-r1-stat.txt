@@ -1,0 +1,4 @@
+ parser/v2/internal/verify/runner.go         | 36 ++++++++++++++++++++++++++---
+ parser/v2/internal/verify/runner_test.go    | 36 +++++++++++++++++++++++++++++
+ parser/v2/internal/verify/sitecheck_test.go | 15 +++++++++---
+ 3 files changed, 81 insertions(+), 6 deletions(-)

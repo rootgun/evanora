@@ -1,0 +1,16 @@
+ docs/PARITY.md                                     |  10 +
+ .../plans/2026-12-02-parser-v2-network.md          |   2 +-
+ parser/v2/internal/config/config.go                |  14 +-
+ parser/v2/internal/config/config_test.go           |  32 +-
+ parser/v2/internal/fetch/fetch.go                  | 210 +++++++
+ parser/v2/internal/fetch/fetch_test.go             | 390 +++++++++++++
+ parser/v2/internal/fetch/robots.go                 | 152 +++++
+ parser/v2/internal/fetch/robots_test.go            | 262 +++++++++
+ parser/v2/internal/verify/runner.go                | 297 ++++++++++
+ parser/v2/internal/verify/runner_test.go           | 650 +++++++++++++++++++++
+ parser/v2/internal/verify/sitecheck.go             | 107 ++++
+ parser/v2/internal/verify/sitecheck_test.go        | 239 ++++++++
+ parser/v2/internal/verify/socials.go               |  80 +++
+ parser/v2/internal/verify/socials_test.go          | 136 +++++
+ parser/v2/internal/verify/verify.go                |   4 +-
+ 15 files changed, 2575 insertions(+), 10 deletions(-)

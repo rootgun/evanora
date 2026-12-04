@@ -1,0 +1,6 @@
+ parser/v2/internal/export/csv.go      | 156 +++++++++++++++++++
+ parser/v2/internal/export/csv_test.go | 212 +++++++++++++++++++++++++
+ parser/v2/internal/export/export.go   |   6 +-
+ parser/v2/internal/store/read.go      | 216 +++++++++++++++++++++++++
+ parser/v2/internal/store/read_test.go | 286 ++++++++++++++++++++++++++++++++++
+ 5 files changed, 873 insertions(+), 3 deletions(-)

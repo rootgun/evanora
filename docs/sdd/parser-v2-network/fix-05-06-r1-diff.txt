@@ -1,0 +1,203 @@
+diff --git a/parser/v2/internal/verify/runner.go b/parser/v2/internal/verify/runner.go
+index f8357a5..8ce661a 100644
+--- a/parser/v2/internal/verify/runner.go
++++ b/parser/v2/internal/verify/runner.go
+@@ -36,37 +36,67 @@ type Runner struct {
+ 
+ 	Booking, Socials, IgnoreSite []string
+ 
+ 	Now   func() time.Time
+ 	Sleep func(time.Duration)
+ 	HTTP  *http.Client
+ 
+ 	budget int // израсходовано новых проверок в этом прогоне
+ }
+ 
++// uaTransport — RoundTripper-обёртка дефолтного клиента: выставляет
++// заголовок User-Agent перед запросом (§11a анти-бот: DDG не должен видеть
++// «Go-http-client/1.1»). base — нижележащий транспорт (nil →
++// http.DefaultTransport).
++type uaTransport struct {
++	ua   string
++	base http.RoundTripper
++}
++
++func (t uaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	r := req.Clone(req.Context())
++	r.Header.Set("User-Agent", t.ua)
++	base := t.base
++	if base == nil {
++		base = http.DefaultTransport
++	}
++	return base.RoundTrip(r)
++}
++
++// newHTTPClient — клиент verify по умолчанию: таймаут TimeoutMS и
++// User-Agent через транспорт-обёртку uaTransport. UA/timeout живут в
++// клиенте (Task 5: fetchDDG остаётся без знания о заголовках).
++func newHTTPClient(userAgent string, timeoutMS int) *http.Client {
++	return &http.Client{
++		Timeout:   time.Duration(timeoutMS) * time.Millisecond,
++		Transport: uaTransport{ua: userAgent, base: http.DefaultTransport},
++	}
++}
++
+ // NewRunner — Runner с боевыми инъекциями: Now = time.Now, Sleep =
+-// time.Sleep, HTTP = клиент с UserAgent и таймаутом TimeoutMS.
++// time.Sleep, HTTP = клиент с UserAgent и таймаутом TimeoutMS
++// (newHTTPClient); тесты подменяют поля напрямую.
+ func NewRunner(store *store.Store, userAgent string, timeoutMS, delayMS, maxPerRun, cacheDays int, enabled bool, booking, socials, ignoreSite []string) *Runner {
+ 	return &Runner{
+ 		Store:      store,
+ 		UserAgent:  userAgent,
+ 		TimeoutMS:  timeoutMS,
+ 		DelayMS:    delayMS,
+ 		MaxPerRun:  maxPerRun,
+ 		CacheDays:  cacheDays,
+ 		Enabled:    enabled,
+ 		Booking:    booking,
+ 		Socials:    socials,
+ 		IgnoreSite: ignoreSite,
+ 		Now:        time.Now,
+ 		Sleep:      time.Sleep,
+-		HTTP:       &http.Client{Timeout: time.Duration(timeoutMS) * time.Millisecond},
++		HTTP:       newHTTPClient(userAgent, timeoutMS),
+ 	}
+ }
+ 
+ // SiteStats — итоги RunSiteChecks по прогону: результаты сетевых проверок
+ // (Found/NotFound/Inconclusive), Skipped (выключен verify / бюджет
+ // исчерпан) и Cached (бесплатные кэш-хиты — сети и бюджета не тратят).
+ type SiteStats struct {
+ 	Found        int
+ 	NotFound     int
+ 	Inconclusive int
+@@ -88,21 +118,21 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
+ 		return st, nil
+ 	}
+ 	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
+ 	if r.Now == nil {
+ 		r.Now = time.Now
+ 	}
+ 	if r.Sleep == nil {
+ 		r.Sleep = time.Sleep
+ 	}
+ 	if r.HTTP == nil {
+-		r.HTTP = &http.Client{Timeout: time.Duration(r.TimeoutMS) * time.Millisecond}
++		r.HTTP = newHTTPClient(r.UserAgent, r.TimeoutMS)
+ 	}
+ 
+ 	for _, lead := range leads {
+ 		if err := ctx.Err(); err != nil {
+ 			return st, err
+ 		}
+ 		query := Query(lead.Name, lead.Phones)
+ 		key := Key(query)
+ 
+ 		// Кэш-хит: запись свежее verify.cache_days — сети и бюджета нет.
+diff --git a/parser/v2/internal/verify/runner_test.go b/parser/v2/internal/verify/runner_test.go
+index 4cb1ce2..a77ccd2 100644
+--- a/parser/v2/internal/verify/runner_test.go
++++ b/parser/v2/internal/verify/runner_test.go
+@@ -72,20 +72,56 @@ func seedCache(t *testing.T, s *store.Store, lead LeadRef, status, url string) {
+ }
+ 
+ // siteLeads — пара лидов с разными query (порядок проверки наблюдаем).
+ func siteLeads() []LeadRef {
+ 	return []LeadRef{
+ 		{ID: 1, Name: "Шоколад", Phones: []string{"78432911016"}},
+ 		{ID: 2, Name: "Кофейня", Phones: []string{"78432111111"}},
+ 	}
+ }
+ 
++// TestNewRunnerDefaultClientUserAgent — дефолтный клиент NewRunner (НЕ
++// подменённый r.HTTP) отправляет заданный User-Agent (§11a анти-бот: не
++// «Go-http-client/1.1»). Редирект на тест-сервер — слоем ПОД транспортом
++// дефолтного клиента, чтобы заголовок реально выставлялся его обёрткой.
++func TestNewRunnerDefaultClientUserAgent(t *testing.T) {
++	s := openTestStore(t)
++	leads := []LeadRef{{ID: 1, Name: "Шоколад", Phones: []string{"78432911016"}}}
++
++	var gotUA []string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
++		gotUA = append(gotUA, req.Header.Get("User-Agent"))
++		w.WriteHeader(http.StatusOK)
++		_, _ = w.Write([]byte(liteResultsPage))
++	}))
++	defer srv.Close()
++
++	// Runner через NewRunner: HTTP остаётся ДЕФОЛТНЫМ от конструктора,
++	// подменяются только Now/Sleep и транспорт-редирект под ним.
++	r := NewRunner(s, "TestUA/1.0", 5000, 100, 10, 30, true,
++		[]string{"yclients.com"}, []string{"vk.com"}, []string{"2gis.ru"})
++	r.Now = func() time.Time { return runNow }
++	r.Sleep = func(time.Duration) {}
++	r.HTTP.Transport = rewriteTransport{target: mustParseURL(t, srv.URL), base: r.HTTP.Transport}
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Found != 1 {
++		t.Errorf("Found = %d, ожидалось 1", st.Found)
++	}
++	if len(gotUA) != 1 || gotUA[0] != "TestUA/1.0" {
++		t.Errorf("User-Agent на сервере = %v, ожидалось [TestUA/1.0] (дефолтный клиент NewRunner)", gotUA)
++	}
++}
++
+ // TestRunSiteChecksAllCached — свежий кэш у обоих лидов → Cached=2,
+ // сетевых запросов 0, бюджет не тронут, пауз нет.
+ func TestRunSiteChecksAllCached(t *testing.T) {
+ 	s := openTestStore(t)
+ 	leads := siteLeads()
+ 	for _, l := range leads {
+ 		seedCache(t, s, l, StatusFound, "https://shokolad-kzn.ru")
+ 	}
+ 
+ 	stub := &ddgStub{respond: func(string) (int, string) {
+diff --git a/parser/v2/internal/verify/sitecheck_test.go b/parser/v2/internal/verify/sitecheck_test.go
+index 648c754..e2e6d3a 100644
+--- a/parser/v2/internal/verify/sitecheck_test.go
++++ b/parser/v2/internal/verify/sitecheck_test.go
+@@ -202,28 +202,37 @@ func TestFresh(t *testing.T) {
+ 			now := checked.Add(c.nowOffset)
+ 			if got := fresh(checked, now, c.cacheDays); got != c.want {
+ 				t.Errorf("fresh(checked, now, %d) = %v, ожидалось %v", c.cacheDays, got, c.want)
+ 			}
+ 		})
+ 	}
+ }
+ 
+ // rewriteTransport — тестовая инъекция (ruling диспетчера): перед
+ // RoundTrip переписывает req.URL.Scheme/Host на тест-сервер, оставляя
+-// Path/Query. Реальная сеть не используется.
+-type rewriteTransport struct{ target *url.URL }
++// Path/Query. base — нижележащий RoundTripper (nil → http.DefaultTransport);
++// так редирект можно наслоить ПОД обёртку дефолтного клиента (например,
++// uaTransport с User-Agent). Реальная сеть не используется.
++type rewriteTransport struct {
++	target *url.URL
++	base   http.RoundTripper
++}
+ 
+ func (tr rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+ 	r := req.Clone(req.Context())
+ 	r.URL.Scheme = tr.target.Scheme
+ 	r.URL.Host = tr.target.Host
+-	return http.DefaultTransport.RoundTrip(r)
++	base := tr.base
++	if base == nil {
++		base = http.DefaultTransport
++	}
++	return base.RoundTrip(r)
+ }
+ 
+ // mustParseURL — разбор URL тест-сервера; ошибка ломает тест.
+ func mustParseURL(t *testing.T, raw string) *url.URL {
+ 	t.Helper()
+ 	u, err := url.Parse(raw)
+ 	if err != nil {
+ 		t.Fatalf("url.Parse(%q): %v", raw, err)
+ 	}
+ 	return u

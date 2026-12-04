@@ -1,0 +1,674 @@
+diff --git a/parser/v2/internal/verify/runner.go b/parser/v2/internal/verify/runner.go
+index 8ce661a..59bfc9d 100644
+--- a/parser/v2/internal/verify/runner.go
++++ b/parser/v2/internal/verify/runner.go
+@@ -169,10 +169,129 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
+ 		case StatusFound:
+ 			st.Found++
+ 		case StatusNotFound:
+ 			st.NotFound++
+ 		default:
+ 			st.Inconclusive++
+ 		}
+ 	}
+ 	return st, nil
+ }
++
++// SocialLeadResult — итог по одному лиду (Ф6 → leads.socials_live /
++// socials_checked): Live — живых ссылок (alive), Checked — проверенных
++// (alive + dead, R12; unchecked в Checked не входит).
++type SocialLeadResult struct {
++	Live    int
++	Checked int
++}
++
++// SocialStats — агрегаты RunSocials по прогону (по ссылкам): результаты
++// сетевых проверок (Alive/Dead/Unchecked) и Cached (бесплатные кэш-хиты —
++// сети и бюджета не тратят).
++type SocialStats struct {
++	Alive     int
++	Dead      int
++	Unchecked int
++	Cached    int
++}
++
++// RunSocials проходит лидов в порядке входа (Ф6 передаёт их
++// отсортированными по id ASC, §11a), ссылки каждого лида — в порядке
++// массива Socials. Каждая ссылка: свежий кэш (fresh, тот же TTL) →
++// Cached++ (сети и бюджета нет); бюджет (ОСТАТОК после RunSiteChecks —
++// общий счётчик Runner.budget) исчерпан → Unchecked++ БЕЗ записи в кэш
++// (сети нет); иначе budget++, пауза DelayMS, сетевая проверка (checkLink)
++// и PutSocialCheck — включая unchecked. Enabled=false → все ссылки
++// Unchecked (сети нет, кэш не читается и не пишется). Ошибка БД прерывает
++// обход.
++func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadResult, SocialStats, error) {
++	var st SocialStats
++	results := make([]SocialLeadResult, len(leads))
++	if !r.Enabled {
++		st.Unchecked = totalSocialLinks(leads)
++		return results, st, nil
++	}
++	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
++	if r.Now == nil {
++		r.Now = time.Now
++	}
++	if r.Sleep == nil {
++		r.Sleep = time.Sleep
++	}
++	if r.HTTP == nil {
++		r.HTTP = newHTTPClient(r.UserAgent, r.TimeoutMS)
++	}
++
++	for i, lead := range leads {
++		for _, raw := range lead.Socials {
++			if err := ctx.Err(); err != nil {
++				return results, st, err
++			}
++			key := Key(raw)
++
++			// Кэш-хит: запись свежее verify.cache_days — сети и бюджета
++			// нет. Свежий вердикт учитывается по лиду: alive → Live и
++			// Checked, dead → Checked (checked = alive+dead, R12),
++			// unchecked — ни того, ни другого. Агрегаты Alive/Dead/
++			// Unchecked — только сетевые проверки (Cached отдельно, как в
++			// SiteStats — без двойного счёта).
++			if c, found, err := r.Store.SocialCheck(key); err != nil {
++				return results, st, err
++			} else if found && fresh(c.CheckedAt, r.Now(), r.CacheDays) {
++				st.Cached++
++				switch c.Status {
++				case StatusAlive:
++					results[i].Live++
++					results[i].Checked++
++				case StatusDead:
++					results[i].Checked++
++				}
++				continue
++			}
++
++			// Бюджет исчерпан: unchecked, кэш не пишется, сети нет (§11a).
++			if r.budget >= r.MaxPerRun {
++				st.Unchecked++
++				continue
++			}
++			r.budget++
++
++			// Пауза verify.delay_ms перед СЕТЕВОЙ проверкой (включая
++			// первую: при последовательных проверках это и есть «между»).
++			r.Sleep(time.Duration(r.DelayMS) * time.Millisecond)
++
++			status := checkLink(ctx, r.HTTP, raw)
++			// Запись кэша: unchecked кэшируется с тем же TTL (R12 —
++			// «непроверенные» тоже результат для бюджета).
++			if err := r.Store.PutSocialCheck(store.SocialCheck{
++				Key:       key,
++				Status:    status,
++				CheckedAt: r.Now(),
++			}); err != nil {
++				return results, st, err
++			}
++			switch status {
++			case StatusAlive:
++				st.Alive++
++				results[i].Live++
++				results[i].Checked++
++			case StatusDead:
++				st.Dead++
++				results[i].Checked++
++			default:
++				st.Unchecked++
++			}
++		}
++	}
++	return results, st, nil
++}
++
++// totalSocialLinks — суммарное число социальных ссылок (для Enabled=false:
++// каждая ссылка — Unchecked).
++func totalSocialLinks(leads []LeadRef) int {
++	n := 0
++	for _, l := range leads {
++		n += len(l.Socials)
++	}
++	return n
++}
+diff --git a/parser/v2/internal/verify/runner_test.go b/parser/v2/internal/verify/runner_test.go
+index a77ccd2..71f150e 100644
+--- a/parser/v2/internal/verify/runner_test.go
++++ b/parser/v2/internal/verify/runner_test.go
+@@ -344,10 +344,307 @@ func TestRunSiteChecksOrderAndPauses(t *testing.T) {
+ 	if len(stub.queries) != 2 || stub.queries[0] != wantOrder[0] || stub.queries[1] != wantOrder[1] {
+ 		t.Errorf("порядок запросов = %v, ожидалось %v", stub.queries, wantOrder)
+ 	}
+ 	if r.budget != 2 {
+ 		t.Errorf("budget = %d, ожидалось 2", r.budget)
+ 	}
+ 	if len(pauses) != 2 || pauses[0] != 300*time.Millisecond || pauses[1] != 300*time.Millisecond {
+ 		t.Errorf("паузы = %v, ожидалось [300ms 300ms]", pauses)
+ 	}
+ }
++
++// socialServer — тестовый сервер социальных ссылок: считает запросы
++// (метод+путь, в порядке прихода) и отдаёт статус по счётчику запросов.
++// Без мьютексов: Runner проверяет ссылки последовательно.
++type socialServer struct {
++	reqs   []string
++	status func(n int) int
++}
++
++func (s *socialServer) handler() http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		s.reqs = append(s.reqs, r.Method+" "+r.URL.Path)
++		w.WriteHeader(s.status(len(s.reqs)))
++	})
++}
++
++// socialsTwoLeads — 2 лида × 2 ссылки на тест-сервер (порядок массивов
++// Socials наблюдаем по путям).
++func socialsTwoLeads(srvURL string) []LeadRef {
++	return []LeadRef{
++		{ID: 1, Socials: []string{srvURL + "/vk", srvURL + "/inst"}},
++		{ID: 2, Socials: []string{srvURL + "/tg", srvURL + "/site"}},
++	}
++}
++
++// newSocialsRunner — Runner для socials-тестов: фиксированное Now,
++// дефолтный клиент NewRunner (URL тест-сервера = rawURL напрямую,
++// транспорта-инъекции НЕ нужно). Паузы тест подставляет сам.
++func newSocialsRunner(t *testing.T, s *store.Store, timeoutMS, delayMS, maxPerRun, cacheDays int, enabled bool) *Runner {
++	t.Helper()
++	r := NewRunner(s, "parser-v2-test", timeoutMS, delayMS, maxPerRun, cacheDays, enabled,
++		[]string{"yclients.com"}, []string{"vk.com"}, []string{"2gis.ru"})
++	r.Now = func() time.Time { return runNow }
++	return r
++}
++
++// seedSocialCache — свежая запись social_checks (вчера) по URL.
++func seedSocialCache(t *testing.T, s *store.Store, rawURL, status string) {
++	t.Helper()
++	err := s.PutSocialCheck(store.SocialCheck{
++		Key: Key(rawURL), Status: status,
++		CheckedAt: runNow.Add(-24 * time.Hour),
++	})
++	if err != nil {
++		t.Fatalf("seedSocialCache(%q): %v", rawURL, err)
++	}
++}
++
++// TestRunSocialsResultsOrderPauses — 2 лида × 2 ссылки при большом бюджете:
++// сервер отвечает по ПОРЯДКУ прихода (1-й, 2-й, 4-й — 200, 3-й — 404):
++// по-лидовые [2,2]/[1,2], агрегаты Alive=3, Dead=1; порядок запросов —
++// ссылки лидов по порядку входа и массива; budget=4; пауза DelayMS на
++// каждую сетевую проверку; кэш: 4 записи с CheckedAt = инъекция Now.
++func TestRunSocialsResultsOrderPauses(t *testing.T) {
++	s := openTestStore(t)
++
++	stub := &socialServer{status: func(n int) int {
++		if n == 3 {
++			return http.StatusNotFound
++		}
++		return http.StatusOK
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	leads := socialsTwoLeads(srv.URL)
++	r := newSocialsRunner(t, s, 5000, 250, 10, 30, true)
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	got, st, err := r.RunSocials(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSocials: %v", err)
++	}
++	wantResults := []SocialLeadResult{{Live: 2, Checked: 2}, {Live: 1, Checked: 2}}
++	if len(got) != 2 || got[0] != wantResults[0] || got[1] != wantResults[1] {
++		t.Errorf("результаты по лидам = %+v, ожидалось %+v", got, wantResults)
++	}
++	wantSt := SocialStats{Alive: 3, Dead: 1}
++	if st != wantSt {
++		t.Errorf("агрегаты = %+v, ожидалось %+v", st, wantSt)
++	}
++	wantOrder := []string{
++		"HEAD /vk", "HEAD /inst", "HEAD /tg", "HEAD /site",
++	}
++	if len(stub.reqs) != 4 || stub.reqs[0] != wantOrder[0] || stub.reqs[1] != wantOrder[1] ||
++		stub.reqs[2] != wantOrder[2] || stub.reqs[3] != wantOrder[3] {
++		t.Errorf("порядок запросов = %v, ожидалось %v", stub.reqs, wantOrder)
++	}
++	if r.budget != 4 {
++		t.Errorf("budget = %d, ожидалось 4", r.budget)
++	}
++	if len(pauses) != 4 || pauses[0] != 250*time.Millisecond || pauses[3] != 250*time.Millisecond {
++		t.Errorf("паузы = %v, ожидалось 4 × 250ms (по сетевой проверке)", pauses)
++	}
++	// Кэш: 4 записи, статусы alive/alive/dead/alive, CheckedAt = runNow.
++	wantStatuses := []string{StatusAlive, StatusAlive, StatusDead, StatusAlive}
++	paths := []string{"/vk", "/inst", "/tg", "/site"}
++	for i, p := range paths {
++		c, found, err := s.SocialCheck(Key(srv.URL + p))
++		if err != nil || !found {
++			t.Fatalf("кэш %q: found=%v err=%v, хочу запись", p, found, err)
++		}
++		if c.Status != wantStatuses[i] || !c.CheckedAt.Equal(runNow) {
++			t.Errorf("кэш %q = (%q, %v), ожидалось (%q, %v)", p, c.Status, c.CheckedAt, wantStatuses[i], runNow)
++		}
++	}
++}
++
++// TestRunSocialsBudgetSharedWithSitePhase — один Runner: site-фаза
++// израсходовала весь MaxPerRun=2 → RunSocials по ОСТАТКУ: все 4 ссылки
++// Unchecked, сетевых 0, кэш не писан, пауз нет.
++func TestRunSocialsBudgetSharedWithSitePhase(t *testing.T) {
++	s := openTestStore(t)
++
++	siteStub := &ddgStub{respond: func(string) (int, string) {
++		return http.StatusOK, liteResultsPage
++	}}
++	siteSrv := httptest.NewServer(siteStub.handler())
++	defer siteSrv.Close()
++
++	stub := &socialServer{status: func(int) int {
++		t.Error("сетевой запрос socials при исчерпанном бюджете")
++		return http.StatusOK
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, siteSrv.URL, 5000, 0, 2, 30, true)
++	r.Sleep = func(time.Duration) {}
++	if _, err := r.RunSiteChecks(context.Background(), siteLeads()); err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if r.budget != 2 {
++		t.Fatalf("budget после site-фазы = %d, ожидалось 2", r.budget)
++	}
++	// Socials идут напрямую на тест-сервер: клиент без rewrite-транспорта.
++	r.HTTP = &http.Client{Timeout: 5 * time.Second}
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	leads := socialsTwoLeads(srv.URL)
++	got, st, err := r.RunSocials(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSocials: %v", err)
++	}
++	for i, g := range got {
++		if g != (SocialLeadResult{}) {
++			t.Errorf("результат лида %d = %+v, ожидался нулевой", leads[i].ID, g)
++		}
++	}
++	wantSt := SocialStats{Unchecked: 4}
++	if st != wantSt {
++		t.Errorf("агрегаты = %+v, ожидалось %+v", st, wantSt)
++	}
++	if len(stub.reqs) != 0 {
++		t.Errorf("сетевых запросов socials = %d, ожидалось 0", len(stub.reqs))
++	}
++	if r.budget != 2 {
++		t.Errorf("budget = %d, ожидалось 2 (не вырос)", r.budget)
++	}
++	if len(pauses) != 0 {
++		t.Errorf("пауз = %d, ожидалось 0", len(pauses))
++	}
++	for _, p := range []string{"/vk", "/inst", "/tg", "/site"} {
++		if _, found, err := s.SocialCheck(Key(srv.URL + p)); err != nil || found {
++			t.Errorf("кэш %q: found=%v err=%v, хочу отсутствующий", p, found, err)
++		}
++	}
++}
++
++// TestRunSocialsBudgetExhaustedMidway — site-фазы не было, MaxPerRun=3:
++// 3 ссылки проверены сетью, 4-я → Unchecked БЕЗ записи кэша.
++func TestRunSocialsBudgetExhaustedMidway(t *testing.T) {
++	s := openTestStore(t)
++
++	stub := &socialServer{status: func(int) int { return http.StatusOK }}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	leads := socialsTwoLeads(srv.URL)
++	r := newSocialsRunner(t, s, 5000, 0, 3, 30, true)
++	r.Sleep = func(time.Duration) {}
++
++	got, st, err := r.RunSocials(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSocials: %v", err)
++	}
++	wantResults := []SocialLeadResult{{Live: 2, Checked: 2}, {Live: 1, Checked: 1}}
++	if len(got) != 2 || got[0] != wantResults[0] || got[1] != wantResults[1] {
++		t.Errorf("результаты по лидам = %+v, ожидалось %+v", got, wantResults)
++	}
++	wantSt := SocialStats{Alive: 3, Unchecked: 1}
++	if st != wantSt {
++		t.Errorf("агрегаты = %+v, ожидалось %+v", st, wantSt)
++	}
++	if len(stub.reqs) != 3 {
++		t.Errorf("сетевых запросов = %d, ожидалось 3", len(stub.reqs))
++	}
++	if r.budget != 3 {
++		t.Errorf("budget = %d, ожидалось 3", r.budget)
++	}
++	// 4-я ссылка (/site) — кэша нет.
++	if _, found, err := s.SocialCheck(Key(srv.URL + "/site")); err != nil || found {
++		t.Errorf("кэш /site: found=%v err=%v, хочу отсутствующий", found, err)
++	}
++}
++
++// TestRunSocialsCacheHitFree — свежая alive-запись по 1-й ссылке → Cached
++// (сети нет по ней, бюджета и паузы нет), остальные 3 проверяются сетью.
++func TestRunSocialsCacheHitFree(t *testing.T) {
++	s := openTestStore(t)
++
++	stub := &socialServer{status: func(int) int { return http.StatusOK }}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	seedSocialCache(t, s, srv.URL+"/vk", StatusAlive)
++
++	leads := socialsTwoLeads(srv.URL)
++	r := newSocialsRunner(t, s, 5000, 250, 10, 30, true)
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	got, st, err := r.RunSocials(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSocials: %v", err)
++	}
++	wantResults := []SocialLeadResult{{Live: 2, Checked: 2}, {Live: 2, Checked: 2}}
++	if len(got) != 2 || got[0] != wantResults[0] || got[1] != wantResults[1] {
++		t.Errorf("результаты по лидам = %+v, ожидалось %+v", got, wantResults)
++	}
++	wantSt := SocialStats{Alive: 3, Cached: 1}
++	if st != wantSt {
++		t.Errorf("агрегаты = %+v, ожидалось %+v", st, wantSt)
++	}
++	// Сеть: только 3 запроса — /vk из кэша.
++	for _, req := range stub.reqs {
++		if req == "HEAD /vk" {
++			t.Errorf("сетевой запрос по закэшированной /vk: %v", stub.reqs)
++		}
++	}
++	if len(stub.reqs) != 3 {
++		t.Errorf("запросов = %v (%d), ожидалось 3 (без /vk)", stub.reqs, len(stub.reqs))
++	}
++	if r.budget != 3 {
++		t.Errorf("budget = %d, ожидалось 3 (кэш-хит бесплатен)", r.budget)
++	}
++	if len(pauses) != 3 {
++		t.Errorf("пауз = %d, ожидалось 3 (нет паузы на кэш-хите)", len(pauses))
++	}
++}
++
++// TestRunSocialsDisabled — Enabled=false: все 4 ссылки Unchecked, сетей
++// нет, кэш НЕ читается (свежая запись /vk не даёт Cached) и не пишется,
++// пауз нет, по-лидовые результаты нулевые.
++func TestRunSocialsDisabled(t *testing.T) {
++	s := openTestStore(t)
++
++	stub := &socialServer{status: func(int) int {
++		t.Error("сетевой запрос socials при Enabled=false")
++		return http.StatusOK
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	seedSocialCache(t, s, srv.URL+"/vk", StatusAlive)
++
++	leads := socialsTwoLeads(srv.URL)
++	r := newSocialsRunner(t, s, 5000, 250, 10, 30, false)
++	r.Sleep = func(time.Duration) {}
++
++	got, st, err := r.RunSocials(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSocials: %v", err)
++	}
++	for i, g := range got {
++		if g != (SocialLeadResult{}) {
++			t.Errorf("результат лида %d = %+v, ожидался нулевой", leads[i].ID, g)
++		}
++	}
++	wantSt := SocialStats{Unchecked: 4}
++	if st != wantSt {
++		t.Errorf("агрегаты = %+v, ожидалось %+v", st, wantSt)
++	}
++	if len(stub.reqs) != 0 {
++		t.Errorf("сетевых запросов = %d, ожидалось 0", len(stub.reqs))
++	}
++	if r.budget != 0 {
++		t.Errorf("budget = %d, ожидалось 0", r.budget)
++	}
++	// Кэш /inst не записан; запись /vk осталась нетронутой (не читалась,
++	// но и не переписывалась — она и была единственной).
++	if _, found, err := s.SocialCheck(Key(srv.URL + "/inst")); err != nil || found {
++		t.Errorf("кэш /inst при Enabled=false: found=%v err=%v, хочу отсутствующий", found, err)
++	}
++}
+diff --git a/parser/v2/internal/verify/socials.go b/parser/v2/internal/verify/socials.go
+new file mode 100644
+index 0000000..29e71a8
+--- /dev/null
++++ b/parser/v2/internal/verify/socials.go
+@@ -0,0 +1,80 @@
++// socials (Task 7, R12): классификация ответов социальных ссылок и ОДНА
++// сетевая проверка без ретраев (HEAD, при 405 — GET). Кэш-логика и бюджет —
++// Runner (Task 8). Классификация подтверждена человеком (R12): alive =
++// 2xx/3xx; dead = ТОЛЬКО 404/410 и NXDOMAIN; unchecked = всё прочее.
++package verify
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++)
++
++// Константы статусов social_checks (колонка social_checks.status).
++const (
++	StatusAlive     = "alive"
++	StatusDead      = "dead"
++	StatusUnchecked = "unchecked"
++)
++
++// classifySocial — ЧИСТАЯ функция классификации (R12, подтверждено
++// человеком): 2xx/3xx → alive; 404/410 → dead; NXDOMAIN (errors.As
++// *net.DNSError с IsNotFound) → dead; прочее (403/429/timeout/400/401/5xx,
++// DNS-сбои без IsNotFound) → unchecked.
++func classifySocial(status int, err error) string {
++	if err != nil {
++		var dnsErr *net.DNSError
++		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
++			return StatusDead
++		}
++		return StatusUnchecked
++	}
++	switch {
++	case status >= 200 && status < 400:
++		return StatusAlive
++	case status == 404 || status == 410:
++		return StatusDead
++	default:
++		return StatusUnchecked
++	}
++}
++
++// checkLink — ОДНА проверка ссылки без ретраев: HEAD; при 405 — повтор GET
++// тем же клиентом, ответ GET решает. Авто-редиректы отключены
++// (CheckRedirect → ErrUseLastResponse): 3xx считается живым по первому
++// ответу (выбор v2 — PARITY). Таймаут — у переданного клиента
++// (Verify.TimeoutMS); классификация — по финальному статусу/ошибке
++// (classifySocial).
++func checkLink(ctx context.Context, client *http.Client, rawURL string) string {
++	// Редиректы выключаются на КОПИИ клиента: переданный не мутируется —
++	// Runner делит его с site-фазой (DDG).
++	noFollow := *client
++	noFollow.CheckRedirect = func(*http.Request, []*http.Request) error {
++		return http.ErrUseLastResponse
++	}
++
++	do := func(method string) (status int, err error) {
++		req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
++		if err != nil {
++			return 0, err
++		}
++		resp, err := noFollow.Do(req)
++		if err != nil {
++			return 0, err
++		}
++		defer resp.Body.Close()
++		// Тело читается до конца в никуда: соединение возвращается в пул
++		// (HEAD — пустое; GET — отданный сервером ответ).
++		_, _ = io.Copy(io.Discard, resp.Body)
++		return resp.StatusCode, nil
++	}
++
++	status, err := do(http.MethodHead)
++	if err == nil && status == http.StatusMethodNotAllowed {
++		// 405 на HEAD → повтор GET тем же (без-follow) клиентом.
++		status, err = do(http.MethodGet)
++	}
++	return classifySocial(status, err)
++}
+diff --git a/parser/v2/internal/verify/socials_test.go b/parser/v2/internal/verify/socials_test.go
+new file mode 100644
+index 0000000..970b0fa
+--- /dev/null
++++ b/parser/v2/internal/verify/socials_test.go
+@@ -0,0 +1,136 @@
++// Тесты socials (Task 7): classifySocial — чистая классификация R12
++// (alive/dead/unchecked); checkLink — HEAD, 405→GET тем же клиентом,
++// редиректы не следуют (ErrUseLastResponse: 3xx живой по первому ответу),
++// таймаут клиента → unchecked. Внешней сети нет: httptest.Server, URL
++// сервера = rawURL напрямую (без транспорта-инъекции). Единственный
++// реальный таймер — тест таймаута (маленький TimeoutMS), план разрешает.
++package verify
++
++import (
++	"context"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++)
++
++// TestClassifySocial — таблица классификации R12: 2xx/3xx → alive;
++// 404/410 → dead; NXDOMAIN (DNSError IsNotFound) → dead; прочее (403/429,
++// DNS без IsNotFound, таймаут) → unchecked.
++func TestClassifySocial(t *testing.T) {
++	cases := []struct {
++		name   string
++		status int
++		err    error
++		want   string
++	}{
++		{"200 → alive", 200, nil, StatusAlive},
++		{"301 → alive (3xx живой)", 301, nil, StatusAlive},
++		{"404 → dead", 404, nil, StatusDead},
++		{"410 → dead", 410, nil, StatusDead},
++		{"403 → unchecked", 403, nil, StatusUnchecked},
++		{"429 → unchecked", 429, nil, StatusUnchecked},
++		{"NXDOMAIN → dead", 0, &net.DNSError{Err: "no such host", Name: "vk.com", IsNotFound: true}, StatusDead},
++		{"DNS без IsNotFound → unchecked", 0, &net.DNSError{Err: "server misbehaving", Name: "vk.com"}, StatusUnchecked},
++		{"таймаут → unchecked", 0, context.DeadlineExceeded, StatusUnchecked},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			if got := classifySocial(c.status, c.err); got != c.want {
++				t.Errorf("classifySocial(%d, %v) = %q, ожидалось %q", c.status, c.err, got, c.want)
++			}
++		})
++	}
++}
++
++// TestCheckLinkHead200Alive — 200 на HEAD → alive, ровно один запрос
++// (HEAD), ретраев нет.
++func TestCheckLinkHead200Alive(t *testing.T) {
++	var methods []string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		methods = append(methods, r.Method)
++		w.WriteHeader(http.StatusOK)
++	}))
++	defer srv.Close()
++
++	client := &http.Client{Timeout: 5 * time.Second}
++	if got := checkLink(context.Background(), client, srv.URL); got != StatusAlive {
++		t.Errorf("checkLink = %q, ожидалось %q", got, StatusAlive)
++	}
++	if len(methods) != 1 || methods[0] != http.MethodHead {
++		t.Errorf("методы на сервере = %v, ожидалось [HEAD] (один запрос, без ретраев)", methods)
++	}
++}
++
++// TestCheckLink405FallsBackToGET — 405 на HEAD → повтор GET тем же
++// клиентом; ответ GET решает: 200 → alive, 404 → dead.
++func TestCheckLink405FallsBackToGET(t *testing.T) {
++	cases := []struct {
++		name    string
++		getCode int
++		want    string
++	}{
++		{"GET 200 → alive", http.StatusOK, StatusAlive},
++		{"GET 404 → dead", http.StatusNotFound, StatusDead},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			var methods []string
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				methods = append(methods, r.Method)
++				if r.Method == http.MethodHead {
++					w.WriteHeader(http.StatusMethodNotAllowed)
++					return
++				}
++				w.WriteHeader(c.getCode)
++			}))
++			defer srv.Close()
++
++			client := &http.Client{Timeout: 5 * time.Second}
++			if got := checkLink(context.Background(), client, srv.URL); got != c.want {
++				t.Errorf("checkLink = %q, ожидалось %q", got, c.want)
++			}
++			if len(methods) != 2 || methods[0] != http.MethodHead || methods[1] != http.MethodGet {
++				t.Errorf("методы на сервере = %v, ожидалось [HEAD GET]", methods)
++			}
++		})
++	}
++}
++
++// TestCheckLinkRedirectNotFollowed — 301 на HEAD: авто-редиректы
++// отключены (ErrUseLastResponse) → alive по первому ответу, на /target
++// запроса НЕТ (выбор v2 — PARITY).
++func TestCheckLinkRedirectNotFollowed(t *testing.T) {
++	var paths []string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		paths = append(paths, r.URL.Path)
++		w.Header().Set("Location", "/target")
++		w.WriteHeader(http.StatusMovedPermanently)
++	}))
++	defer srv.Close()
++
++	client := &http.Client{Timeout: 5 * time.Second}
++	if got := checkLink(context.Background(), client, srv.URL+"/start"); got != StatusAlive {
++		t.Errorf("checkLink = %q, ожидалось %q (301 живой без follow)", got, StatusAlive)
++	}
++	if len(paths) != 1 || paths[0] != "/start" {
++		t.Errorf("пути на сервере = %v, ожидалось [/start] (редирект не проследован)", paths)
++	}
++}
++
++// TestCheckLinkTimeoutUnchecked — сервер отвечает дольше TimeoutMS клиента
++// → unchecked (единственный реальный таймер в тестах батча, план
++// разрешает; ответ сервера при этом не читается классификацией как alive).
++func TestCheckLinkTimeoutUnchecked(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		time.Sleep(300 * time.Millisecond)
++		w.WriteHeader(http.StatusOK)
++	}))
++	defer srv.Close()
++
++	client := &http.Client{Timeout: 100 * time.Millisecond}
++	if got := checkLink(context.Background(), client, srv.URL); got != StatusUnchecked {
++		t.Errorf("checkLink = %q, ожидалось %q (таймаут клиента)", got, StatusUnchecked)
++	}
++}

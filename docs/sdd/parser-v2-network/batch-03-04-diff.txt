@@ -1,0 +1,715 @@
+diff --git a/parser/v2/internal/config/config.go b/parser/v2/internal/config/config.go
+index b75f377..125d7fc 100644
+--- a/parser/v2/internal/config/config.go
++++ b/parser/v2/internal/config/config.go
+@@ -144,23 +144,27 @@ func Load(path string) (*Config, []string, error) {
+ 	if err := yaml.Unmarshal(data, &raw); err != nil {
+ 		return nil, nil, fmt.Errorf("config: разбор %s: %w", path, err)
+ 	}
+ 
+ 	base := filepath.Dir(path)
+ 	cfg := &Config{
+ 		City:         raw.City,
+ 		CitySlug:     raw.CitySlug,
+ 		YandexRegion: raw.YandexRegion,
+ 		UserAgent:    raw.UserAgent,
+-		ScorePath:    resolvePath(base, raw.ScorePath),
+-		Districts:    raw.Districts,
+-		Niches:       make(map[string][]string, len(raw.Niches)),
++		// Путевые поля триммим ДО resolvePath: пробельное raw-значение без
++		// трима стало бы «абсолютным путём с мусором» и проскочило мимо
++		// ошибки «значение не заполнено» (остаток ревью Ф3); в resolvePath
++		// попадает уже обрезанное значение.
++		ScorePath: resolvePath(base, strings.TrimSpace(raw.ScorePath)),
++		Districts: raw.Districts,
++		Niches:    make(map[string][]string, len(raw.Niches)),
+ 	}
+ 	for _, n := range raw.Niches {
+ 		cfg.Niches[n.Name] = n.Rubrics
+ 	}
+ 	cfg.Sources.Yandex = raw.Sources.Yandex
+ 	cfg.Sources.Twogis = raw.Sources.Twogis
+ 	cfg.Filters.MinReviews = raw.Filters.MinReviews
+ 	cfg.Filters.MinRating = raw.Filters.MinRating
+ 	cfg.Filters.MaxPages = raw.Filters.MaxPages
+ 	cfg.Filters.IgnoreBookingSites = raw.Filters.IgnoreBookingSites
+@@ -172,22 +176,22 @@ func Load(path string) (*Config, []string, error) {
+ 	cfg.Rate.TimeoutMS = raw.Rate.TimeoutMS
+ 	cfg.Rate.Retries = raw.Rate.Retries
+ 	cfg.Rate.Robots = raw.Rate.Robots
+ 	cfg.Verify.Enabled = raw.Verify.Enabled
+ 	cfg.Verify.DelayMS = raw.Verify.DelayMS
+ 	cfg.Verify.TimeoutMS = raw.Verify.TimeoutMS
+ 	cfg.Verify.MaxPerRun = raw.Verify.MaxPerRun
+ 	cfg.Verify.CacheDays = raw.Verify.CacheDays
+ 	cfg.Matching.CoordMeters = raw.Matching.CoordMeters
+ 	cfg.Matching.NameThreshold = raw.Matching.NameThreshold
+-	cfg.Storage.DB = resolvePath(base, raw.Storage.DB)
+-	cfg.Storage.ExportDir = resolvePath(base, raw.Storage.ExportDir)
++	cfg.Storage.DB = resolvePath(base, strings.TrimSpace(raw.Storage.DB))
++	cfg.Storage.ExportDir = resolvePath(base, strings.TrimSpace(raw.Storage.ExportDir))
+ 
+ 	if err := cfg.validate(); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	return cfg, append(raw.warnings(), cfg.warnings()...), nil
+ }
+ 
+ // validate проверяет заполненность и допустимость значений конфига (M12):
+ // первая же ошибка прерывает загрузку (fail-fast) и имеет формат
+ // «config: <поле>: <причина>». Отсутствие значения здесь — это нулевые
+diff --git a/parser/v2/internal/config/config_test.go b/parser/v2/internal/config/config_test.go
+index 72b3c5c..62776ba 100644
+--- a/parser/v2/internal/config/config_test.go
++++ b/parser/v2/internal/config/config_test.go
+@@ -253,22 +253,25 @@ func TestLoadValidationErrors(t *testing.T) {
+ 		old     string // заменяемый фрагмент validConfigBody
+ 		new     string // чем заменяем
+ 		wantMsg string // что должно быть в сообщении ошибки
+ 	}{
+ 		{"оба источника false", "  yandex: true", "  yandex: false", "config: sources:"},
+ 		{"пустой city", "city: Тест", `city: ""`, "config: city:"},
+ 		{"пустой city_slug", "city_slug: test", `city_slug: ""`, "config: city_slug:"},
+ 		{"пустой yandex_region", `yandex_region: "43"`, `yandex_region: ""`, "config: yandex_region:"},
+ 		{"пустой user_agent", "user_agent: TestAgent/1.0", `user_agent: ""`, "config: user_agent:"},
+ 		{"пустой score_path", "score_path: ../score.yaml", `score_path: ""`, "config: score_path:"},
++		{"пробельный score_path", "score_path: ../score.yaml", `score_path: "   "`, "config: score_path:"},
+ 		{"пустой storage.db", "  db: data/test.db", `  db: ""`, "config: storage.db:"},
++		{"пробельный storage.db", "  db: data/test.db", `  db: "   "`, "config: storage.db:"},
+ 		{"пустой storage.export_dir", "  export_dir: out", `  export_dir: ""`, "config: storage.export_dir:"},
++		{"пробельный storage.export_dir", "  export_dir: out", `  export_dir: "   "`, "config: storage.export_dir:"},
+ 		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
+ 		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
+ 		{"min_rating: .nan", "min_rating: 3.5", "min_rating: .nan", "config: filters.min_rating:"},
+ 		{"city: пробелы", "city: Тест", `city: "   "`, "config: city:"},
+ 		{"max_pages: 0", "max_pages: 5", "max_pages: 0", "config: filters.max_pages:"},
+ 		{"timeout_ms: 0", "timeout_ms: 5000", "timeout_ms: 0", "config: rate.timeout_ms:"},
+ 		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
+ 		{"jitter_ms < 0", "jitter_ms: 50", "jitter_ms: -1", "config: rate.jitter_ms:"},
+ 		{"retries < 0", "retries: 2", "retries: -1", "config: rate.retries:"},
+ 		{"max_per_run < 0", "max_per_run: 10", "max_per_run: -1", "config: verify.max_per_run:"},
+@@ -319,22 +322,47 @@ func TestLoadValidationWarnings(t *testing.T) {
+ 				t.Fatal("Load вернул nil cfg без ошибки")
+ 			}
+ 			joined := strings.Join(warnings, "\n")
+ 			if !strings.Contains(joined, tt.wantMsg) {
+ 				t.Errorf("в warnings нет %q: %q", tt.wantMsg, joined)
+ 			}
+ 		})
+ 	}
+ }
+ 
+-// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному
+-// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
++// TestLoadTrimPathFields — остаток ревью Ф3: raw-значения путевых полей
++// обрезаются strings.TrimSpace ДО resolvePath — обрамлённые пробелы не
++// превращают относительный путь в «абсолютный с мусором», а пробельно-пустое
++// значение попадает под существующую ошибку «значение не заполнено».
++func TestLoadTrimPathFields(t *testing.T) {
++	body := strings.Replace(validConfigBody, "score_path: ../score.yaml", `score_path: "  ../score.yaml  "`, 1)
++	body = strings.Replace(body, "  db: data/test.db", `  db: "  data/test.db  "`, 1)
++	body = strings.Replace(body, "  export_dir: out", `  export_dir: "  out  "`, 1)
++	path := writeConfig(t, body)
++
++	cfg, _, err := Load(path)
++	if err != nil {
++		t.Fatalf("Load: %v", err)
++	}
++	dir := filepath.Dir(path)
++	if want := filepath.Join(dir, "../score.yaml"); cfg.ScorePath != want {
++		t.Errorf("ScorePath = %q, ожидалось %q (без пробелов)", cfg.ScorePath, want)
++	}
++	if want := filepath.Join(dir, "data/test.db"); cfg.Storage.DB != want {
++		t.Errorf("Storage.DB = %q, ожидалось %q (без пробелов)", cfg.Storage.DB, want)
++	}
++	if want := filepath.Join(dir, "out"); cfg.Storage.ExportDir != want {
++		t.Errorf("Storage.ExportDir = %q, ожидалось %q (без пробелов)", cfg.Storage.ExportDir, want)
++	}
++}
++
++// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
+ // процесса; пустое и абсолютное значения возвращаются как есть.
+ func TestResolvePathCWDIndependent(t *testing.T) {
+ 	got := resolvePath(filepath.Join("relative", "config", "dir"), filepath.Join("data", "db.sqlite"))
+ 	if !filepath.IsAbs(got) {
+ 		t.Errorf("resolvePath вернул относительный путь %q — зависимости от CWD нет быть не должно", got)
+ 	}
+ 	want, err := filepath.Abs(filepath.Join("relative", "config", "dir", "data", "db.sqlite"))
+ 	if err != nil {
+ 		t.Fatalf("Abs: %v", err)
+ 	}
+diff --git a/parser/v2/internal/fetch/fetch.go b/parser/v2/internal/fetch/fetch.go
+index 716510a..12e34fb 100644
+--- a/parser/v2/internal/fetch/fetch.go
++++ b/parser/v2/internal/fetch/fetch.go
+@@ -4,45 +4,51 @@
+ // исчерпания формата v1 (RECON §1).
+ package fetch
+ 
+ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+ 	"math/rand"
+ 	"net/http"
++	"sync"
+ 	"time"
+ 
+ 	"evanora/parser/v2/internal/sources"
+ )
+ 
+ // Options — параметры клиента (конфиг v2): UserAgent — rate.user_agent,
+ // TimeoutMS — rate.timeout_ms, DelayMS — пауза перед каждым сетевым
+ // запросом, JitterMS — случайная добавка 0..JitterMS к паузе, Retries —
+-// доп. попытки после первой (Fetch). Robots — место под Task 3
+-// (robots.txt): поведение при true появится вместе с кэшем правил.
++// доп. попытки после первой (Fetch). Robots — уважать robots.txt (R3):
++// при true Get проверяет правила хоста (кэш на клиенте), Disallow → ErrRobots.
+ type Options struct {
+ 	UserAgent string
+ 	TimeoutMS int
+ 	DelayMS   int
+ 	JitterMS  int
+ 	Retries   int
+ 	Robots    bool
+ }
+ 
+ // Client — HTTP-клиент v2. sleep — инъекция пауз для тестов
+-// (NewWithNowSleep): в проде это time.Sleep.
++// (NewWithNowSleep): в проде это time.Sleep. robots — кэш правил
++// robots.txt по ключу «scheme://host» (R3), robotsMu — его защита:
++// клиент может использоваться из нескольких горутин.
+ type Client struct {
+ 	opts       Options
+ 	httpClient *http.Client
+ 	sleep      func(time.Duration)
++
++	robotsMu sync.Mutex
++	robots   map[string]*robotRules
+ }
+ 
+ // statusError — не-2xx ответ. Сообщение — формат v1 «http %d for %s»;
+ // тип нужен Fetch, чтобы отличить 5xx (ретраебельно) от прочих 4xx.
+ type statusError struct {
+ 	code int
+ 	url  string
+ }
+ 
+ func (e *statusError) Error() string { return fmt.Sprintf("http %d for %s", e.code, e.url) }
+@@ -52,20 +58,21 @@ func New(opts Options) *Client {
+ 	return NewWithNowSleep(opts, time.Sleep)
+ }
+ 
+ // NewWithNowSleep — то же, но паузы идут через инъекцию sleep (тесты:
+ // запись длительностей без реального ожидания).
+ func NewWithNowSleep(opts Options, sleep func(time.Duration)) *Client {
+ 	return &Client{
+ 		opts:       opts,
+ 		httpClient: &http.Client{Timeout: time.Duration(opts.TimeoutMS) * time.Millisecond},
+ 		sleep:      sleep,
++		robots:     make(map[string]*robotRules),
+ 	}
+ }
+ 
+ // jitter — случайная добавка к паузе: 0..JitterMS-1 мс (границы паузы
+ // [DelayMS, DelayMS+JitterMS), PARITY-тест); при JitterMS<=0 — 0.
+ func (c *Client) jitter() int {
+ 	if c.opts.JitterMS <= 0 {
+ 		return 0
+ 	}
+ 	return rand.Intn(c.opts.JitterMS)
+@@ -90,25 +97,39 @@ func (c *Client) pause(ctx context.Context, d time.Duration) error {
+ 		close(done)
+ 	}()
+ 	select {
+ 	case <-done:
+ 		return nil
+ 	case <-ctx.Done():
+ 		return ctx.Err()
+ 	}
+ }
+ 
+-// Get выполняет ОДИН запрос: пауза DelayMS+rand(0..JitterMS) → GET с UA и
+-// Timeout. 2xx → (тело, nil); не-2xx → ошибка формата v1
++// Get выполняет ОДИН запрос: при Robots=true — сначала проверка robots.txt
++// хоста (правила загружаются одним запросом и кэшируются; Disallow →
++// ErrRobots, сбой загрузки → allow-all); затем пауза DelayMS+rand(0..JitterMS)
++// → GET с UA и Timeout. 2xx → (тело, nil); не-2xx → ошибка формата v1
+ // «http %d for %s»; сетевая ошибка/таймаут → «get %s: %w».
+ // Отмена ctx прерывает паузу и запрос.
+ func (c *Client) Get(ctx context.Context, rawURL string) (string, error) {
++	if c.opts.Robots && !c.robotsAllowed(ctx, rawURL) {
++		return "", ErrRobots
++	}
++	return c.request(ctx, rawURL)
++}
++
++// request — пауза DelayMS+rand(0..JitterMS) → GET с UA и Timeout, БЕЗ
++// проверки robots (используется и для загрузки robots.txt, чтобы не
++// зациклиться). 2xx → (тело, nil); не-2xx → ошибка формата v1
++// «http %d for %s»; сетевая ошибка/таймаут → «get %s: %w».
++// Отмена ctx прерывает паузу и запрос.
++func (c *Client) request(ctx context.Context, rawURL string) (string, error) {
+ 	// Пауза перед каждым сетевым запросом, включая первый (выбор v2:
+ 	// при последовательных джобах Ф6 это и есть «между запросами»).
+ 	if err := c.pause(ctx, c.rateDelay()); err != nil {
+ 		return "", fmt.Errorf("get %s: %w", rawURL, err)
+ 	}
+ 
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+ 	if err != nil {
+ 		return "", fmt.Errorf("get %s: %w", rawURL, err)
+ 	}
+@@ -152,20 +173,25 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, handle func(body stri
+ 
+ 		body, err := c.Get(ctx, rawURL)
+ 		if err != nil {
+ 			// Отмена/истечение решается по состоянию ctx вызывающего, а не
+ 			// по ошибке Get: Client.Timeout оборачивает свой таймаут как
+ 			// context.DeadlineExceeded — это обычный таймаут запроса,
+ 			// ретраебельный (RECON §1).
+ 			if err := ctx.Err(); err != nil {
+ 				return fmt.Errorf("fetch %s: %w", rawURL, err)
+ 			}
++			// Запрет robots.txt не изменится между попытками — не
++			// ретраебельно, ошибка доходит до вызывающего как ErrRobots.
++			if errors.Is(err, ErrRobots) {
++				return err
++			}
+ 			var se *statusError
+ 			if errors.As(err, &se) {
+ 				if se.code < 500 {
+ 					return err // прочие 4xx — не ретраебельно
+ 				}
+ 				lastErr = err // 5xx — ретраебельно
+ 				continue
+ 			}
+ 			lastErr = err // сетевая ошибка/таймаут — ретраебельно
+ 			continue
+diff --git a/parser/v2/internal/fetch/robots.go b/parser/v2/internal/fetch/robots.go
+new file mode 100644
+index 0000000..739e8f4
+--- /dev/null
++++ b/parser/v2/internal/fetch/robots.go
+@@ -0,0 +1,152 @@
++// robots.txt-слой v2 (R3): минимальный парсер правил и проверка доступа
++// пути по группе User-agent. Парсер пишется вручную — colly/robotstxt
++// запрещён (бриф Ф4); точная семантика robots v1 неизвестна (PARITY-план
++// Ф4, §Отклонения), поэтому поддержано минимальное ядро формата: группы
++// по User-agent, префиксные Disallow/Allow, пустой «Disallow:».
++package fetch
++
++import (
++	"context"
++	"errors"
++	"net/url"
++	"strings"
++)
++
++// ErrRobots — отказ по robots.txt (R3). Текст — строка v1 дословно.
++var ErrRobots = errors.New("URL blocked by robots.txt")
++
++// robotsRule — одно правило группы: префикс пути и его смысл
++// (allow=false — это Disallow).
++type robotsRule struct {
++	prefix string
++	allow  bool
++}
++
++// robotRules — правила одной группы User-agent. Без правил (в т.ч. битый,
++// пустой или отсутствующий robots.txt) — разрешено всё.
++type robotRules struct {
++	rules []robotsRule
++}
++
++// allowed проверяет путь path (u.Path запрошенного URL): побеждает самый
++// длинный совпавший префикс, при равной длине — Allow; не совпал ни один
++// префикс — разрешено.
++func (r *robotRules) allowed(path string) bool {
++	best := -1
++	allow := true
++	for _, rule := range r.rules {
++		if !strings.HasPrefix(path, rule.prefix) {
++			continue
++		}
++		if len(rule.prefix) > best || (len(rule.prefix) == best && rule.allow) {
++			best = len(rule.prefix)
++			allow = rule.allow
++		}
++	}
++	return allow
++}
++
++// parseRobots — минимальный парсер robots.txt v2: группы по User-agent
++// (подряд идущие user-agent — одна группа; правила открывают новую),
++// точное совпадение имени агента (регистр не важен) либо группа «*»;
++// пустой «Disallow:» — полное разрешение; строки без известных директив
++// игнорируются (битый текст → allow-all). Wildcards «*»/«$» внутри пути
++// не поддерживаются (минимальное ядро, PARITY).
++func parseRobots(txt string, userAgent string) *robotRules {
++	type group struct {
++		agents []string
++		rules  []robotsRule
++	}
++	var groups []group
++	var cur *group
++
++	for _, line := range strings.Split(txt, "\n") {
++		// Хвостовой комментарий и пробелы в разборе не участвуют.
++		if i := strings.Index(line, "#"); i >= 0 {
++			line = line[:i]
++		}
++		line = strings.TrimSpace(line)
++		if line == "" {
++			continue
++		}
++		dir, value, ok := strings.Cut(line, ":")
++		if !ok {
++			continue // строка без директивы — игнор
++		}
++		dir = strings.ToLower(strings.TrimSpace(dir))
++		value = strings.TrimSpace(value)
++		switch dir {
++		case "user-agent":
++			// Новая группа: первая строка файла или user-agent после правил.
++			if cur == nil || len(cur.rules) > 0 {
++				groups = append(groups, group{})
++				cur = &groups[len(groups)-1]
++			}
++			if value != "" {
++				cur.agents = append(cur.agents, value)
++			}
++		case "allow", "disallow":
++			if cur == nil || value == "" {
++				// Правила до любой user-agent игнорируются; пустое значение
++				// — «Disallow:» = полное разрешение (ничего не запрещает),
++				// т.е. группа без непустых правил даёт allow-all.
++				continue
++			}
++			cur.rules = append(cur.rules, robotsRule{prefix: value, allow: dir == "allow"})
++		default:
++			// Неизвестные директивы (crawl-delay, sitemap и пр.) — игнор.
++		}
++	}
++
++	// Своя группа по имени агента; иначе — группа «*»; иначе — allow-all.
++	for i := range groups {
++		for _, a := range groups[i].agents {
++			if strings.EqualFold(a, userAgent) {
++				return &robotRules{rules: groups[i].rules}
++			}
++		}
++	}
++	for i := range groups {
++		for _, a := range groups[i].agents {
++			if a == "*" {
++				return &robotRules{rules: groups[i].rules}
++			}
++		}
++	}
++	return &robotRules{}
++}
++
++// robotsAllowed решает, разрешает ли robots.txt хоста путь URL. Правила
++// кэшируются на клиенте по ключу «scheme://host» — загрузка /robots.txt
++// одного хоста происходит один раз. Загрузка идёт одним запросом request
++// (пауза/timeout клиента, НЕ Fetch-ретраи); любой сбой загрузки/парсинга
++// (сеть, не-2xx, мусор) → allow-all (выбор v2, PARITY), результат сбоя
++// тоже кэшируется, чтобы хост не дёргался повторно. Отмена ctx во время
++// загрузки не отдельная ошибка: загрузка завершится allow-all, а основной
++// запрос прервётся штатной ошибкой request.
++func (c *Client) robotsAllowed(ctx context.Context, rawURL string) bool {
++	u, err := url.Parse(rawURL)
++	if err != nil {
++		// URL не разобрался — robots не проверить, пусть решает сам запрос.
++		return true
++	}
++	key := u.Scheme + "://" + u.Host
++
++	c.robotsMu.Lock()
++	rules, ok := c.robots[key]
++	c.robotsMu.Unlock()
++	if ok {
++		return rules.allowed(u.Path)
++	}
++
++	txt, err := c.request(ctx, key+"/robots.txt")
++	if err != nil {
++		rules = &robotRules{} // сбой загрузки → allow-all
++	} else {
++		rules = parseRobots(txt, c.opts.UserAgent)
++	}
++	c.robotsMu.Lock()
++	c.robots[key] = rules
++	c.robotsMu.Unlock()
++	return rules.allowed(u.Path)
++}
+diff --git a/parser/v2/internal/fetch/robots_test.go b/parser/v2/internal/fetch/robots_test.go
+new file mode 100644
+index 0000000..003bfa0
+--- /dev/null
++++ b/parser/v2/internal/fetch/robots_test.go
+@@ -0,0 +1,262 @@
++package fetch
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// robotsDemo — текст из брифа Task 3: группа «MyBot» (Disallow: /private) и
++// группа «*» (Disallow: /search + Allow: /search/public).
++const robotsDemo = `User-agent: MyBot
++Disallow: /private
++
++User-agent: *
++Disallow: /search
++Allow: /search/public
++`
++
++func TestParseRobots_OwnGroup(t *testing.T) {
++	r := parseRobots(robotsDemo, "MyBot")
++	if r.allowed("/private") {
++		t.Error(`allowed("/private") = true, ожидалось false (своя группа MyBot)`)
++	}
++	if !r.allowed("/other") {
++		t.Error(`allowed("/other") = false, ожидалось true`)
++	}
++}
++
++func TestParseRobots_StarGroupForOtherAgent(t *testing.T) {
++	r := parseRobots(robotsDemo, "SomeAgent")
++	if r.allowed("/search") {
++		t.Error(`allowed("/search") = true, ожидалось false (группа «*»)`)
++	}
++	if !r.allowed("/search/public") {
++		t.Error(`allowed("/search/public") = false, ожидалось true (Allow длиннее)`)
++	}
++}
++
++func TestParseRobots_EmptyDisallowAllowsAll(t *testing.T) {
++	r := parseRobots("User-agent: *\nDisallow:\n", "AnyBot")
++	for _, p := range []string{"/", "/anything", "/private/x"} {
++		if !r.allowed(p) {
++			t.Errorf("allowed(%q) = false, ожидалось true (пустой «Disallow:» = полное разрешение)", p)
++		}
++	}
++}
++
++func TestParseRobots_GarbageAllowsAll(t *testing.T) {
++	r := parseRobots("это вообще не robots.txt\nстрока без директив\n", "AnyBot")
++	if !r.allowed("/x") {
++		t.Error("битый текст должен давать allow-all")
++	}
++}
++
++// robotsServer — httptest-сервер, считающий запросы именно /robots.txt
++// (потокобезопасно) и вызывающий h для каждого запроса.
++func robotsServer(h func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *int32) {
++	var robotsCalls int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/robots.txt" {
++			atomic.AddInt32(&robotsCalls, 1)
++		}
++		h(w, r)
++	}))
++	return srv, &robotsCalls
++}
++
++// TestGet_RobotsBlockedAllowedCached — сетевая связка: Disallow → ErrRobots
++// (строка v1 дословно), разрешённый путь проходит, правила кэшируются —
++// /robots.txt запрошен ровно один раз при нескольких Get.
++func TestGet_RobotsBlockedAllowedCached(t *testing.T) {
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/robots.txt":
++			fmt.Fprint(w, "User-agent: *\nDisallow: /blocked\n")
++		case "/blocked":
++			fmt.Fprint(w, "blocked page")
++		default:
++			fmt.Fprint(w, "ok")
++		}
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000, Robots: true}, noSleep)
++	_, err := c.Get(context.Background(), srv.URL+"/blocked")
++	if !errors.Is(err, ErrRobots) {
++		t.Fatalf("Get blocked: err = %v, ожидался ErrRobots", err)
++	}
++	if err.Error() != "URL blocked by robots.txt" {
++		t.Fatalf("err = %q, ожидалась строка v1 дословно", err.Error())
++	}
++	body, err := c.Get(context.Background(), srv.URL+"/allowed")
++	if err != nil {
++		t.Fatalf("Get allowed: %v", err)
++	}
++	if body != "ok" {
++		t.Fatalf("body = %q, ожидалось %q", body, "ok")
++	}
++	if _, err := c.Get(context.Background(), srv.URL+"/blocked"); !errors.Is(err, ErrRobots) {
++		t.Fatalf("второй Get blocked: err = %v, ожидался ErrRobots", err)
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 1 {
++		t.Fatalf("запросов /robots.txt = %d, ожидался 1 (правила кэшируются)", got)
++	}
++}
++
++func TestGet_Robots404AllowsAll(t *testing.T) {
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/robots.txt" {
++			w.WriteHeader(http.StatusNotFound)
++			return
++		}
++		fmt.Fprint(w, "ok")
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000, Robots: true}, noSleep)
++	body, err := c.Get(context.Background(), srv.URL+"/anything")
++	if err != nil {
++		t.Fatalf("Get при 404 robots.txt: %v", err)
++	}
++	if body != "ok" {
++		t.Fatalf("body = %q, ожидалось %q", body, "ok")
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 1 {
++		t.Fatalf("запросов /robots.txt = %d, ожидался 1", got)
++	}
++}
++
++func TestGet_RobotsGarbageAllowsAll(t *testing.T) {
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/robots.txt" {
++			fmt.Fprint(w, "совсем не директивы, просто мусор")
++			return
++		}
++		fmt.Fprint(w, "ok")
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000, Robots: true}, noSleep)
++	if _, err := c.Get(context.Background(), srv.URL+"/anything"); err != nil {
++		t.Fatalf("Get при мусорном robots.txt: %v", err)
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 1 {
++		t.Fatalf("запросов /robots.txt = %d, ожидался 1", got)
++	}
++}
++
++// TestGet_RobotsNetworkFailAllowsAll — обрыв сети при загрузке robots.txt:
++// allow-all, без ретраев (robots запрошен один раз), целевой запрос проходит.
++func TestGet_RobotsNetworkFailAllowsAll(t *testing.T) {
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/robots.txt" {
++			// Обрываем соединение: сетевая ошибка на стороне клиента.
++			hj, ok := w.(http.Hijacker)
++			if !ok {
++				t.Error("сервер не поддерживает Hijacker")
++				return
++			}
++			conn, _, err := hj.Hijack()
++			if err != nil {
++				t.Errorf("Hijack: %v", err)
++				return
++			}
++			conn.Close()
++			return
++		}
++		fmt.Fprint(w, "ok")
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000, Robots: true}, noSleep)
++	body, err := c.Get(context.Background(), srv.URL+"/anything")
++	if err != nil {
++		t.Fatalf("Get при сетевом сбое robots.txt: %v", err)
++	}
++	if body != "ok" {
++		t.Fatalf("body = %q, ожидалось %q", body, "ok")
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 1 {
++		t.Fatalf("запросов /robots.txt = %d, ожидался 1 (без ретраев)", got)
++	}
++}
++
++// TestGet_RobotsFalseNotRequested — Robots=false: /robots.txt не запрашивается.
++func TestGet_RobotsFalseNotRequested(t *testing.T) {
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path == "/robots.txt" {
++			t.Error("/robots.txt не должен запрашиваться при Robots=false")
++		}
++		fmt.Fprint(w, "ok")
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000}, noSleep)
++	if _, err := c.Get(context.Background(), srv.URL+"/anything"); err != nil {
++		t.Fatalf("Get: %v", err)
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 0 {
++		t.Fatalf("запросов /robots.txt = %d, ожидалось 0", got)
++	}
++}
++
++// TestGet_RobotsLoadPauses — загрузка robots.txt идёт с паузой клиента:
++// первый Get с Robots=true даёт две паузы (robots + основной запрос).
++func TestGet_RobotsLoadPauses(t *testing.T) {
++	rec := &sleepRecorder{}
++	srv, _ := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		fmt.Fprint(w, "User-agent: *\n")
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 5000, DelayMS: 100, JitterMS: 0, Robots: true}, rec.sleep)
++	if _, err := c.Get(context.Background(), srv.URL+"/anything"); err != nil {
++		t.Fatalf("Get: %v", err)
++	}
++	if len(rec.pauses) != 2 {
++		t.Fatalf("пауз = %d, ожидалось 2 (robots + запрос): %v", len(rec.pauses), rec.pauses)
++	}
++	for i, p := range rec.pauses {
++		if p != 100*time.Millisecond {
++			t.Errorf("пауза[%d] = %v, ожидалось 100ms", i, p)
++		}
++	}
++}
++
++// TestFetch_RobotsBlockedNotRetried — ErrRobots не ретраебелен: запрет
++// robots.txt не изменится между попытками, ошибка доходит до вызывающего
++// как ErrRobots (errors.Is).
++func TestFetch_RobotsBlockedNotRetried(t *testing.T) {
++	var targetCalls int32
++	srv, robotsCalls := robotsServer(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/robots.txt":
++			fmt.Fprint(w, "User-agent: *\nDisallow: /blocked\n")
++		default:
++			atomic.AddInt32(&targetCalls, 1)
++			fmt.Fprint(w, "blocked page")
++		}
++	})
++	defer srv.Close()
++
++	c := NewWithNowSleep(Options{UserAgent: "evanora-test/1.0", TimeoutMS: 1000, DelayMS: 0, JitterMS: 0, Retries: 3, Robots: true}, noSleep)
++	err := c.Fetch(context.Background(), srv.URL+"/blocked", func(body string) error {
++		t.Error("handle не должен вызываться для заблокированного URL")
++		return nil
++	})
++	if !errors.Is(err, ErrRobots) {
++		t.Fatalf("Fetch: err = %v, ожидался ErrRobots без ретраев", err)
++	}
++	if got := atomic.LoadInt32(robotsCalls); got != 1 {
++		t.Fatalf("запросов /robots.txt = %d, ожидался 1", got)
++	}
++	if got := atomic.LoadInt32(&targetCalls); got != 0 {
++		t.Fatalf("запросов цели = %d, ожидалось 0", got)
++	}
++}

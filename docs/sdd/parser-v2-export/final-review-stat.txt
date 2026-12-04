@@ -1,0 +1,13 @@
+ docs/PARITY.md                             |   7 +-
+ parser/v2/internal/export/csv.go           | 156 ++++++
+ parser/v2/internal/export/csv_test.go      | 212 ++++++++
+ parser/v2/internal/export/export.go        |   6 +-
+ parser/v2/internal/export/golden_test.go   | 783 +++++++++++++++++++++++++++++
+ parser/v2/internal/export/json.go          | 226 +++++++++
+ parser/v2/internal/export/json_test.go     | 267 ++++++++++
+ parser/v2/internal/export/summary.go       |  93 ++++
+ parser/v2/internal/export/writeall.go      | 138 +++++
+ parser/v2/internal/export/writeall_test.go | 277 ++++++++++
+ parser/v2/internal/store/read.go           | 216 ++++++++
+ parser/v2/internal/store/read_test.go      | 286 +++++++++++
+ 12 files changed, 2662 insertions(+), 5 deletions(-)

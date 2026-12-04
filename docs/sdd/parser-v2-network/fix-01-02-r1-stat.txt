@@ -1,0 +1,3 @@
+ parser/v2/internal/fetch/fetch.go      |  7 ++++--
+ parser/v2/internal/fetch/fetch_test.go | 43 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 48 insertions(+), 2 deletions(-)

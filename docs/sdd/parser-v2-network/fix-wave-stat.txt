@@ -1,0 +1,8 @@
+ docs/PARITY.md                              |   4 +-
+ parser/v2/internal/config/config.go         |   6 ++
+ parser/v2/internal/config/config_test.go    |   5 +-
+ parser/v2/internal/fetch/robots.go          |   5 +-
+ parser/v2/internal/verify/runner.go         |  20 +++++-
+ parser/v2/internal/verify/runner_test.go    | 103 +++++++++++++++++++++++++++-
+ parser/v2/internal/verify/sitecheck_test.go |   1 -
+ 7 files changed, 134 insertions(+), 10 deletions(-)

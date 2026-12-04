@@ -1,0 +1,566 @@
+diff --git a/parser/v2/internal/store/jobs.go b/parser/v2/internal/store/jobs.go
+new file mode 100644
+index 0000000..b2b2ce0
+--- /dev/null
++++ b/parser/v2/internal/store/jobs.go
+@@ -0,0 +1,244 @@
++// Очередь прогонов/джобов (Ф3, Task 8): runs/jobs API по контракту плана.
++// Схема таблиц — schema.go (не меняется); семантика состояний и SQL —
++// SQL v1 по docs/RECON §1. Однопроцессный воркер пайплайна Ф6: гонок
++// на claim нет (см. ClaimNextJob).
++package store
++
++import (
++	"database/sql"
++	"errors"
++	"fmt"
++	"time"
++)
++
++// Константы состояний/видов (значения — ФАКТ v1, RECON §1).
++const (
++	KindList   = "list"
++	KindDetail = "detail"
++
++	StatePending = "pending"
++	StateRunning = "running"
++	StateDone    = "done"
++	StateFailed  = "failed"
++)
++
++// Run — строка runs (§8): прогон парсинга по городу.
++type Run struct {
++	ID              int64
++	City            string
++	Status          string // running | finished
++	DetailsPrepared bool
++	StartedAt       time.Time
++	FinishedAt      *time.Time // nil, пока прогон не закрыт
++	Error           string     // пусто при успехе
++}
++
++// Job — строка jobs (§8): единица работы очереди (list- или detail-джоб).
++type Job struct {
++	ID        int64
++	RunID     int64
++	Kind      string // KindList | KindDetail
++	Source    string
++	Ref       string
++	Payload   string // JSON-строка; пустой при вставке → '{}'
++	State     string // StatePending | StateRunning | StateDone | StateFailed
++	Attempts  int
++	Error     string // пусто, если ошибки нет (в БД NULL)
++	UpdatedAt time.Time
++}
++
++// runScan сканирует строку runs (без WHERE): колонки в порядке запроса.
++func runScan(row *sql.Row) (*Run, bool, error) {
++	var r Run
++	var detailsPrepared int
++	var startedAt string
++	var finishedAt, errMsg sql.NullString
++	err := row.Scan(&r.ID, &r.City, &r.Status, &detailsPrepared, &startedAt, &finishedAt, &errMsg)
++	if errors.Is(err, sql.ErrNoRows) {
++		return nil, false, nil
++	}
++	if err != nil {
++		return nil, false, fmt.Errorf("scan runs: %w", err)
++	}
++	r.DetailsPrepared = detailsPrepared != 0
++	if r.StartedAt, err = parseTime(startedAt); err != nil {
++		return nil, false, fmt.Errorf("runs.started_at: %w", err)
++	}
++	if finishedAt.Valid {
++		t, err := parseTime(finishedAt.String)
++		if err != nil {
++			return nil, false, fmt.Errorf("runs.finished_at: %w", err)
++		}
++		r.FinishedAt = &t
++	}
++	r.Error = errMsg.String
++	return &r, true, nil
++}
++
++const runColumns = `id, city, status, details_prepared, started_at, finished_at, error`
++
++// CreateRun создаёт новый прогон: status='running', started_at=now.
++// Возвращает id прогона.
++func (s *Store) CreateRun(city string) (int64, error) {
++	res, err := s.db.Exec(
++		`INSERT INTO runs (city, status, started_at) VALUES (?, 'running', ?)`,
++		city, formatTime(time.Now()),
++	)
++	if err != nil {
++		return 0, fmt.Errorf("insert runs: %w", err)
++	}
++	id, err := res.LastInsertId()
++	if err != nil {
++		return 0, fmt.Errorf("runs.LastInsertId: %w", err)
++	}
++	return id, nil
++}
++
++// FinishRun закрывает прогон: status='finished', finished_at=now,
++// error=errMsg (пусто при успехе).
++func (s *Store) FinishRun(runID int64, errMsg string) error {
++	const q = `UPDATE runs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?`
++	if _, err := s.db.Exec(q, formatTime(time.Now()), errMsg, runID); err != nil {
++		return fmt.Errorf("finish run %d: %w", runID, err)
++	}
++	return nil
++}
++
++// Run возвращает прогон по id; found=false, если такого нет.
++func (s *Store) Run(runID int64) (*Run, bool, error) {
++	row := s.db.QueryRow(`SELECT `+runColumns+` FROM runs WHERE id = ?`, runID)
++	return runScan(row)
++}
++
++// LastRun возвращает самый новый прогон (максимальный id);
++// found=false, если прогонов ещё нет. Для CLI status без -run (R8).
++func (s *Store) LastRun() (*Run, bool, error) {
++	row := s.db.QueryRow(`SELECT ` + runColumns + ` FROM runs ORDER BY id DESC LIMIT 1`)
++	return runScan(row)
++}
++
++// MarkDetailsPrepared отмечает прогон: runs.details_prepared=1 (RECON §1).
++func (s *Store) MarkDetailsPrepared(runID int64) error {
++	const q = `UPDATE runs SET details_prepared = 1 WHERE id = ?`
++	if _, err := s.db.Exec(q, runID); err != nil {
++		return fmt.Errorf("mark details_prepared run %d: %w", runID, err)
++	}
++	return nil
++}
++
++// EnqueueJobs ставит джобы в очередь: INSERT OR IGNORE по
++// UNIQUE(run_id,kind,source,ref). Caller задаёт в Job только
++// Kind/Source/Ref/Payload: RunID берётся от аргумента, State='pending',
++// Attempts=0, error не пишется (NULL); пустой Payload → '{}'.
++// Возвращает число реально вставленных строк (повторный вызов с теми же
++// джобами даёт 0 — идемпотентность).
++func (s *Store) EnqueueJobs(runID int64, js []Job) (inserted int, err error) {
++	const q = `INSERT OR IGNORE INTO jobs (run_id, kind, source, ref, payload, state, attempts)
++		VALUES (?, ?, ?, ?, ?, ?, 0)`
++	for _, j := range js {
++		payload := j.Payload
++		if payload == "" {
++			payload = "{}"
++		}
++		res, err := s.db.Exec(q, runID, j.Kind, j.Source, j.Ref, payload, StatePending)
++		if err != nil {
++			return inserted, fmt.Errorf("insert job %s/%s/%s: %w", j.Kind, j.Source, j.Ref, err)
++		}
++		n, err := res.RowsAffected()
++		if err != nil {
++			return inserted, fmt.Errorf("job %s/%s/%s RowsAffected: %w", j.Kind, j.Source, j.Ref, err)
++		}
++		inserted += int(n)
++	}
++	return inserted, nil
++}
++
++// jobScan сканирует строку jobs; error NULL → пустая строка.
++func jobScan(scan func(dest ...any) error) (*Job, error) {
++	var j Job
++	var errMsg, updatedAt sql.NullString
++	err := scan(&j.ID, &j.RunID, &j.Kind, &j.Source, &j.Ref, &j.Payload, &j.State, &j.Attempts, &errMsg, &updatedAt)
++	if err != nil {
++		return nil, err
++	}
++	j.Error = errMsg.String
++	if updatedAt.Valid {
++		if j.UpdatedAt, err = parseTime(updatedAt.String); err != nil {
++			return nil, fmt.Errorf("jobs.updated_at: %w", err)
++		}
++	}
++	return &j, nil
++}
++
++const jobColumns = `id, run_id, kind, source, ref, payload, state, attempts, error, updated_at`
++
++// ClaimNextJob берёт первый pending-джоб прогона по idx_jobs_claim
++// (ORDER BY id) и переводит его в 'running': attempts=attempts+1,
++// updated_at=now (SQL v1, RECON §1). Возвращает джоб уже в состоянии
++// running; found=false, если pending нет.
++//
++// Однопроцессный воркер: SELECT-then-UPDATE без транзакции/гонок —
++// между SELECT и UPDATE тот же процесс не может взять этот джоб второй
++// раз (состояние меняет только этот воркер).
++func (s *Store) ClaimNextJob(runID int64) (*Job, bool, error) {
++	row := s.db.QueryRow(
++		`SELECT `+jobColumns+` FROM jobs WHERE run_id = ? AND state = ? ORDER BY id LIMIT 1`,
++		runID, StatePending,
++	)
++	j, err := jobScan(row.Scan)
++	if errors.Is(err, sql.ErrNoRows) {
++		return nil, false, nil
++	}
++	if err != nil {
++		return nil, false, fmt.Errorf("select pending job run %d: %w", runID, err)
++	}
++	const q = `UPDATE jobs SET state = 'running', attempts = attempts + 1, updated_at = ? WHERE id = ?`
++	now := time.Now()
++	if _, err := s.db.Exec(q, formatTime(now), j.ID); err != nil {
++		return nil, false, fmt.Errorf("claim job %d: %w", j.ID, err)
++	}
++	j.State = StateRunning
++	j.Attempts++
++	j.UpdatedAt = now
++	return j, true, nil
++}
++
++// FinishJob завершает джоб успешно: state='done', error=NULL (SQL v1).
++func (s *Store) FinishJob(jobID int64) error {
++	const q = `UPDATE jobs SET state = 'done', error = NULL WHERE id = ?`
++	if _, err := s.db.Exec(q, jobID); err != nil {
++		return fmt.Errorf("finish job %d: %w", jobID, err)
++	}
++	return nil
++}
++
++// FailJob помечает джоб проваленным: state='failed', error=msg (SQL v1).
++func (s *Store) FailJob(jobID int64, msg string) error {
++	const q = `UPDATE jobs SET state = 'failed', error = ? WHERE id = ?`
++	if _, err := s.db.Exec(q, msg, jobID); err != nil {
++		return fmt.Errorf("fail job %d: %w", jobID, err)
++	}
++	return nil
++}
++
++// ResetRunningJobs возвращает зависшие running-джобы прогона в 'pending'
++// для повторного claim (сброс после падения процесса, SQL v1);
++// attempts не сбрасывается.
++func (s *Store) ResetRunningJobs(runID int64) error {
++	const q = `UPDATE jobs SET state = 'pending' WHERE run_id = ? AND state = 'running'`
++	if _, err := s.db.Exec(q, runID); err != nil {
++		return fmt.Errorf("reset running jobs run %d: %w", runID, err)
++	}
++	return nil
++}
++
++// CountJobs возвращает число джобов прогона в состоянии state
++// (pending/failed — для summary/status, R8).
++func (s *Store) CountJobs(runID int64, state string) (int, error) {
++	const q = `SELECT COUNT(*) FROM jobs WHERE run_id = ? AND state = ?`
++	var n int
++	if err := s.db.QueryRow(q, runID, state).Scan(&n); err != nil {
++		return 0, fmt.Errorf("count jobs run %d state %s: %w", runID, state, err)
++	}
++	return n, nil
++}
+diff --git a/parser/v2/internal/store/jobs_test.go b/parser/v2/internal/store/jobs_test.go
+new file mode 100644
+index 0000000..bfcdaee
+--- /dev/null
++++ b/parser/v2/internal/store/jobs_test.go
+@@ -0,0 +1,310 @@
++// Тесты очереди прогонов/джобов (Ф3, Task 8): runs/jobs API по контракту
++// плана. Только временные БД (t.TempDir()), без сети; схема уже задана
++// schema.go и здесь не проверяется повторно.
++package store
++
++import (
++	"testing"
++	"time"
++)
++
++// testJob — джоб для вставки; caller задаёт только Kind/Source/Ref/Payload.
++func testJob(kind, source, ref, payload string) Job {
++	return Job{Kind: kind, Source: source, Ref: ref, Payload: payload}
++}
++
++// TestCreateRunAndLastRun — кейс 1: CreateRun пишет running-прогон,
++// LastRun возвращает самый новый (по id).
++func TestCreateRunAndLastRun(t *testing.T) {
++	s := openTemp(t)
++
++	id1, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun(Казань): %v", err)
++	}
++	run, ok, err := s.Run(id1)
++	if err != nil {
++		t.Fatalf("Run(%d): %v", id1, err)
++	}
++	if !ok {
++		t.Fatal("Run: прогон не найден")
++	}
++	if run.ID != id1 {
++		t.Errorf("Run.ID = %d, want %d", run.ID, id1)
++	}
++	if run.City != "Казань" {
++		t.Errorf("Run.City = %q, want Казань", run.City)
++	}
++	if run.Status != "running" {
++		t.Errorf("Run.Status = %q, want running", run.Status)
++	}
++	if run.DetailsPrepared {
++		t.Error("Run.DetailsPrepared = true, want false")
++	}
++	if run.StartedAt.IsZero() {
++		t.Error("Run.StartedAt нулевое, want ненулевое")
++	}
++	if _, err := time.Parse(time.RFC3339, run.StartedAt.Format(time.RFC3339)); err != nil {
++		t.Errorf("StartedAt не RFC3339: %v", err)
++	}
++
++	id2, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun №2: %v", err)
++	}
++	if id2 <= id1 {
++		t.Fatalf("новый id = %d, want больше %d", id2, id1)
++	}
++	last, ok, err := s.LastRun()
++	if err != nil {
++		t.Fatalf("LastRun: %v", err)
++	}
++	if !ok {
++		t.Fatal("LastRun: прогон не найден")
++	}
++	if last.ID != id2 {
++		t.Errorf("LastRun().ID = %d, want %d", last.ID, id2)
++	}
++}
++
++// TestEnqueueJobsIdempotent — кейс 2: вставка 2 джобов, повтор тех же —
++// inserted 0 (UNIQUE(run_id,kind,source,ref)), в таблице по-прежнему 2.
++func TestEnqueueJobsIdempotent(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++
++	js := []Job{
++		testJob(KindList, "yandex", "https://yandex.ru/maps/list/1", ""),
++		testJob(KindDetail, "twogis", "https://2gis.ru/card/2", `{"page":2}`),
++	}
++	inserted, err := s.EnqueueJobs(runID, js)
++	if err != nil {
++		t.Fatalf("EnqueueJobs: %v", err)
++	}
++	if inserted != 2 {
++		t.Fatalf("inserted = %d, want 2", inserted)
++	}
++
++	inserted, err = s.EnqueueJobs(runID, js)
++	if err != nil {
++		t.Fatalf("EnqueueJobs (повтор): %v", err)
++	}
++	if inserted != 0 {
++		t.Errorf("повторный inserted = %d, want 0", inserted)
++	}
++
++	var n int
++	if err := s.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE run_id = ?`, runID).Scan(&n); err != nil {
++		t.Fatalf("COUNT(jobs): %v", err)
++	}
++	if n != 2 {
++		t.Errorf("COUNT(jobs) = %d, want 2", n)
++	}
++}
++
++// TestClaimAndFinishJob — кейс 3: claim переводит в running с Attempts 1,
++// FinishJob — в done; без pending ClaimNextJob даёт ok=false.
++func TestClaimAndFinishJob(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	payload := `{"page":1}`
++	if _, err := s.EnqueueJobs(runID, []Job{testJob(KindList, "yandex", "ref-1", payload)}); err != nil {
++		t.Fatalf("EnqueueJobs: %v", err)
++	}
++
++	job, ok, err := s.ClaimNextJob(runID)
++	if err != nil {
++		t.Fatalf("ClaimNextJob: %v", err)
++	}
++	if !ok {
++		t.Fatal("ClaimNextJob: ok = false, want true")
++	}
++	if job.State != StateRunning {
++		t.Errorf("job.State = %q, want %q", job.State, StateRunning)
++	}
++	if job.Attempts != 1 {
++		t.Errorf("job.Attempts = %d, want 1", job.Attempts)
++	}
++	if job.Payload != payload {
++		t.Errorf("job.Payload = %q, want %q", job.Payload, payload)
++	}
++	if job.RunID != runID {
++		t.Errorf("job.RunID = %d, want %d", job.RunID, runID)
++	}
++	if job.UpdatedAt.IsZero() {
++		t.Error("job.UpdatedAt нулевое, want ненулевое")
++	}
++
++	if err := s.FinishJob(job.ID); err != nil {
++		t.Fatalf("FinishJob: %v", err)
++	}
++	pending, err := s.CountJobs(runID, StatePending)
++	if err != nil {
++		t.Fatalf("CountJobs(pending): %v", err)
++	}
++	if pending != 0 {
++		t.Errorf("pending = %d, want 0", pending)
++	}
++	done, err := s.CountJobs(runID, StateDone)
++	if err != nil {
++		t.Fatalf("CountJobs(done): %v", err)
++	}
++	if done != 1 {
++		t.Errorf("done = %d, want 1", done)
++	}
++
++	if _, ok, err := s.ClaimNextJob(runID); err != nil {
++		t.Fatalf("ClaimNextJob (без pending): %v", err)
++	} else if ok {
++		t.Error("ClaimNextJob без pending: ok = true, want false")
++	}
++}
++
++// TestFailJob — кейс 4: второй джоб проваливается, failed = 1,
++// текст ошибки записан в строку.
++func TestFailJob(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	_, err = s.EnqueueJobs(runID, []Job{
++		testJob(KindList, "yandex", "ref-1", ""),
++		testJob(KindList, "yandex", "ref-2", ""),
++	})
++	if err != nil {
++		t.Fatalf("EnqueueJobs: %v", err)
++	}
++
++	if _, ok, err := s.ClaimNextJob(runID); err != nil || !ok {
++		t.Fatalf("ClaimNextJob №1: ok=%v err=%v", ok, err)
++	}
++	job2, ok, err := s.ClaimNextJob(runID)
++	if err != nil {
++		t.Fatalf("ClaimNextJob №2: %v", err)
++	}
++	if !ok {
++		t.Fatal("ClaimNextJob №2: ok = false, want true")
++	}
++
++	if err := s.FailJob(job2.ID, "fetch twogis: 503"); err != nil {
++		t.Fatalf("FailJob: %v", err)
++	}
++	failed, err := s.CountJobs(runID, StateFailed)
++	if err != nil {
++		t.Fatalf("CountJobs(failed): %v", err)
++	}
++	if failed != 1 {
++		t.Errorf("failed = %d, want 1", failed)
++	}
++	var errMsg string
++	if err := s.db.QueryRow(`SELECT error FROM jobs WHERE id = ?`, job2.ID).Scan(&errMsg); err != nil {
++		t.Fatalf("SELECT error: %v", err)
++	}
++	if errMsg != "fetch twogis: 503" {
++		t.Errorf("job.error = %q, want %q", errMsg, "fetch twogis: 503")
++	}
++}
++
++// TestResetRunningJobs — кейс 5: зависший running возвращается в pending,
++// attempts сохраняется.
++func TestResetRunningJobs(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	if _, err := s.EnqueueJobs(runID, []Job{testJob(KindDetail, "twogis", "ref-1", "")}); err != nil {
++		t.Fatalf("EnqueueJobs: %v", err)
++	}
++	job, ok, err := s.ClaimNextJob(runID)
++	if err != nil || !ok {
++		t.Fatalf("ClaimNextJob: ok=%v err=%v", ok, err)
++	}
++
++	if err := s.ResetRunningJobs(runID); err != nil {
++		t.Fatalf("ResetRunningJobs: %v", err)
++	}
++	var state string
++	var attempts int
++	if err := s.db.QueryRow(`SELECT state, attempts FROM jobs WHERE id = ?`, job.ID).Scan(&state, &attempts); err != nil {
++		t.Fatalf("SELECT state/attempts: %v", err)
++	}
++	if state != StatePending {
++		t.Errorf("state = %q, want %q", state, StatePending)
++	}
++	if attempts != 1 {
++		t.Errorf("attempts = %d, want 1 (сохраняется)", attempts)
++	}
++}
++
++// TestMarkDetailsPreparedAndFinishRun — кейс 6: details_prepared=1,
++// FinishRun закрывает прогон; несуществующий id — ok=false.
++func TestMarkDetailsPreparedAndFinishRun(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++
++	if err := s.MarkDetailsPrepared(runID); err != nil {
++		t.Fatalf("MarkDetailsPrepared: %v", err)
++	}
++	if err := s.FinishRun(runID, ""); err != nil {
++		t.Fatalf("FinishRun: %v", err)
++	}
++
++	run, ok, err := s.Run(runID)
++	if err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++	if !ok {
++		t.Fatal("Run: прогон не найден")
++	}
++	if run.Status != "finished" {
++		t.Errorf("Status = %q, want finished", run.Status)
++	}
++	if run.FinishedAt == nil {
++		t.Fatal("FinishedAt = nil, want ненулевое")
++	}
++	if run.FinishedAt.IsZero() {
++		t.Error("FinishedAt нулевая, want ненулевая")
++	}
++	if !run.DetailsPrepared {
++		t.Error("DetailsPrepared = false, want true")
++	}
++	if run.Error != "" {
++		t.Errorf("Error = %q, want пусто", run.Error)
++	}
++
++	if _, ok, err := s.Run(9999); err != nil {
++		t.Fatalf("Run(9999): %v", err)
++	} else if ok {
++		t.Error("Run(9999): ok = true, want false")
++	}
++}
++
++// TestEnqueueJobsEmptyPayload — кейс 7: пустой Payload пишется как '{}'.
++func TestEnqueueJobsEmptyPayload(t *testing.T) {
++	s := openTemp(t)
++	runID, err := s.CreateRun("Казань")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	if _, err := s.EnqueueJobs(runID, []Job{testJob(KindList, "yandex", "ref-1", "")}); err != nil {
++		t.Fatalf("EnqueueJobs: %v", err)
++	}
++	var payload string
++	if err := s.db.QueryRow(`SELECT payload FROM jobs WHERE run_id = ? AND ref = 'ref-1'`, runID).Scan(&payload); err != nil {
++		t.Fatalf("SELECT payload: %v", err)
++	}
++	if payload != "{}" {
++		t.Errorf("payload = %q, want {}", payload)
++	}
++}

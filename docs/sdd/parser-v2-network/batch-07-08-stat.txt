@@ -1,0 +1,5 @@
+ parser/v2/internal/verify/runner.go       | 119 ++++++++++++
+ parser/v2/internal/verify/runner_test.go  | 297 ++++++++++++++++++++++++++++++
+ parser/v2/internal/verify/socials.go      |  80 ++++++++
+ parser/v2/internal/verify/socials_test.go | 136 ++++++++++++++
+ 4 files changed, 632 insertions(+)

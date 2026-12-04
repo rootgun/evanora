@@ -1,0 +1,1031 @@
+diff --git a/parser/v2/internal/export/json.go b/parser/v2/internal/export/json.go
+new file mode 100644
+index 0000000..a36504f
+--- /dev/null
++++ b/parser/v2/internal/export/json.go
+@@ -0,0 +1,226 @@
++// JSON-писатели (Ф5, V2-SPEC §7, RECON §9): leads.json (массив), leads.jsonl
++// (объект на строку), site_briefs.jsonl. Порядок ключей — только поля
++// структур (эталон §9, ключ «2gis_url»); phones/socials/bookings omitempty;
++// categories nil → []; sent_to_tg всегда false (R11); created_at — RFC3339
++// UTC; хвост last_review_at/branch_count (null при NULL). Кодирование без
++// HTML-эскейпов (как postproc). Наборы лидов задаёт WriteAll.
++package export
++
++import (
++	"encoding/json"
++	"fmt"
++	"os"
++	"strings"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// JSONLead — порядок ключей leads.json/jsonl как в исходном экспорте
++// парсера (RECON §9). Пустые массивы phones/socials/bookings старый парсер
++// опускал (проверено по 568 записям прогона 24) — omitempty. Новые поля
++// last_review_at/branch_count — в конец (null при NULL).
++type JSONLead struct {
++	ID           int64    `json:"id"`
++	RunID        int64    `json:"run_id"`
++	Kind         string   `json:"kind"`
++	Name         string   `json:"name"`
++	Niche        string   `json:"niche"`
++	Categories   []string `json:"categories"`
++	Address      string   `json:"address"`
++	District     string   `json:"district"`
++	Phone        string   `json:"phone"`
++	Phones       []string `json:"phones,omitempty"`
++	Socials      []string `json:"socials,omitempty"`
++	Bookings     []string `json:"bookings,omitempty"`
++	Rating       float64  `json:"rating"`
++	Reviews      int      `json:"reviews"`
++	SiteYandex   bool     `json:"site_yandex"`
++	Site2gis     bool     `json:"site_2gis"`
++	YandexURL    string   `json:"yandex_url"`
++	TwogisURL    string   `json:"2gis_url"`
++	Confidence   float64  `json:"confidence"`
++	Score        float64  `json:"score"`
++	Value        float64  `json:"value"`
++	Tier         string   `json:"tier"`
++	Why          string   `json:"why"`
++	HasPhone     bool     `json:"has_phone"`
++	Fingerprint  string   `json:"fingerprint"`
++	SentToTG     bool     `json:"sent_to_tg"` // всегда false (R11)
++	CreatedAt    string   `json:"created_at"`
++	Solvency     float64  `json:"solvency"`
++	SolvencyWhy  string   `json:"solvency_why"`
++	LastReviewAt *string  `json:"last_review_at"` // новые поля — в конец
++	BranchCount  *int     `json:"branch_count"`
++}
++
++// Brief — порядок ключей site_briefs.jsonl (RECON §9). Пустые массивы
++// phones/socials/bookings старый парсер опускал — omitempty. Новые поля —
++// в конец.
++type Brief struct {
++	Name            string            `json:"name"`
++	Niche           string            `json:"niche"`
++	Categories      []string          `json:"categories"`
++	City            string            `json:"city"`
++	Language        string            `json:"language"`
++	Address         string            `json:"address"`
++	District        string            `json:"district"`
++	Phones          []string          `json:"phones,omitempty"`
++	Socials         []string          `json:"socials,omitempty"`
++	Bookings        []string          `json:"bookings,omitempty"`
++	Rating          float64           `json:"rating"`
++	Reviews         int               `json:"reviews"`
++	Value           float64           `json:"value"`
++	Tier            string            `json:"tier"`
++	Why             string            `json:"why"`
++	HasWebsite      bool              `json:"has_website"`
++	Sources         []string          `json:"sources"`
++	SourceURLs      map[string]string `json:"source_urls"`
++	SuggestedPrompt string            `json:"suggested_prompt"`
++	Solvency        float64           `json:"solvency"`
++	SolvencyWhy     string            `json:"solvency_why"`
++	LastReviewAt    *string           `json:"last_review_at"` // новые поля — в конец
++	BranchCount     *int              `json:"branch_count"`
++}
++
++// leadPhones — phones из колонки phone: split ", " при непустом телефоне,
++// иначе nil (ключ уйдёт по omitempty).
++func leadPhones(l store.Lead) []string {
++	if l.Phone == "" {
++		return nil
++	}
++	return strings.Split(l.Phone, ", ")
++}
++
++// toJSONLead — конвертация store.Lead в JSONLead (ключи §9, R11).
++func toJSONLead(l store.Lead) JSONLead {
++	j := JSONLead{
++		ID: l.ID, RunID: l.RunID, Kind: l.Kind, Name: l.Name, Niche: l.Niche,
++		Categories: l.Categories, Address: l.Address, District: l.District,
++		Phone: l.Phone, Phones: leadPhones(l), Socials: l.Socials,
++		Bookings: l.Bookings, Rating: l.Rating, Reviews: l.Reviews,
++		SiteYandex: l.SiteYandex, Site2gis: l.Site2gis, YandexURL: l.YandexURL,
++		TwogisURL: l.TwogisURL, Confidence: l.Confidence, Score: l.Score,
++		Value: l.Value, Tier: l.Tier, Why: l.Why, HasPhone: l.HasPhone,
++		Fingerprint: l.Fingerprint,
++		SentToTG:    false, // R11: значение l.SentToTg игнорируется
++		CreatedAt:   l.CreatedAt.UTC().Format(time.RFC3339),
++		Solvency:    l.Solvency, SolvencyWhy: l.SolvencyWhy,
++	}
++	if j.Categories == nil {
++		j.Categories = []string{}
++	}
++	if l.LastReviewAt != nil {
++		s := l.LastReviewAt.UTC().Format(time.RFC3339)
++		j.LastReviewAt = &s
++	}
++	j.BranchCount = l.BranchCount
++	return j
++}
++
++// toBrief — конвертация store.Lead в Brief (ключи §9): sources/source_urls
++// по непустым URL — «yandex», потом «2gis»; language всегда «ru».
++func toBrief(l store.Lead, city string) Brief {
++	b := Brief{
++		Name: l.Name, Niche: l.Niche, Categories: l.Categories,
++		City: city, Language: "ru", Address: l.Address, District: l.District,
++		Phones: leadPhones(l), Socials: l.Socials, Bookings: l.Bookings,
++		Rating: l.Rating, Reviews: l.Reviews, Value: l.Value,
++		Tier: l.Tier, Why: l.Why, HasWebsite: l.SiteYandex || l.Site2gis,
++		SourceURLs:      map[string]string{},
++		SuggestedPrompt: suggestedPrompt(l, city),
++		Solvency:        l.Solvency, SolvencyWhy: l.SolvencyWhy,
++	}
++	if l.YandexURL != "" {
++		b.Sources = append(b.Sources, "yandex")
++		b.SourceURLs["yandex"] = l.YandexURL
++	}
++	if l.TwogisURL != "" {
++		b.Sources = append(b.Sources, "2gis")
++		b.SourceURLs["2gis"] = l.TwogisURL
++	}
++	if b.Categories == nil {
++		b.Categories = []string{}
++	}
++	if l.LastReviewAt != nil {
++		s := l.LastReviewAt.UTC().Format(time.RFC3339)
++		b.LastReviewAt = &s
++	}
++	b.BranchCount = l.BranchCount
++	return b
++}
++
++// suggestedPrompt — шаблон восстановлен по образцам site_briefs.jsonl
++// (перенос из parser/postproc/internal/export/export.go дословно: сверен
++// побайтово на всех 561 записи прогона 24).
++func suggestedPrompt(l store.Lead, city string) string {
++	addr := l.Address
++	if addr == "" {
++		addr = "не указан"
++	}
++	p := fmt.Sprintf("Сделай современный одностраничный лендинг на русском для «%s» (ниша: %s) в городе %s. Адрес: %s.", l.Name, l.Niche, city, addr)
++	if phones := leadPhones(l); len(phones) > 0 {
++		p += fmt.Sprintf(" Телефон: %s.", strings.Join(phones, ", "))
++	}
++	p += fmt.Sprintf(" Рейтинг %.1f, отзывов: %d.", l.Rating, l.Reviews)
++	if !l.SiteYandex && !l.Site2gis {
++		p += " Своего сайта у бизнеса нет."
++	} else {
++		p += " У бизнеса есть сайт."
++	}
++	p += " Собери структуру под нишу: первый экран с оффером, услуги, преимущества, отзывы, контакты и кнопку связи. Не придумывай факты, которых нет в данных."
++	return p
++}
++
++// writeJSONEnc — кодирование без HTML-эскейпов, UTF-8 как в исходных
++// файлах; Encode добавляет «\n» после каждого значения (как в эталоне).
++func writeJSONEnc(w *os.File, v any) error {
++	enc := json.NewEncoder(w)
++	enc.SetEscapeHTML(false)
++	return enc.Encode(v)
++}
++
++// writeLeadsJSON пишет leads.json: один массив одной строкой; пустой прогон
++// даёт «[]» (arr не nil).
++func writeLeadsJSON(path string, leads []store.Lead) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	arr := make([]JSONLead, 0, len(leads))
++	for _, l := range leads {
++		arr = append(arr, toJSONLead(l))
++	}
++	return writeJSONEnc(f, arr)
++}
++
++// writeLeadsJSONL пишет leads.jsonl: объект на строку.
++func writeLeadsJSONL(path string, leads []store.Lead) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	for _, l := range leads {
++		if err := writeJSONEnc(f, toJSONLead(l)); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// writeBriefs пишет site_briefs.jsonl: brief на лид, city — город прогона.
++func writeBriefs(path string, leads []store.Lead, city string) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	for _, l := range leads {
++		if err := writeJSONEnc(f, toBrief(l, city)); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/parser/v2/internal/export/json_test.go b/parser/v2/internal/export/json_test.go
+new file mode 100644
+index 0000000..1b7e969
+--- /dev/null
++++ b/parser/v2/internal/export/json_test.go
+@@ -0,0 +1,267 @@
++// Тесты JSON-писателей (Ф5, V2-SPEC §7, RECON §9): порядок ключей —
++// только поля-структуры, omitempty (phones/socials/bookings), sent_to_tg
++// всегда false (R11), categories nil → [], хвост last_review_at/branch_count,
++// prompt-шаблон дословно, leads.json пустого прогона — «[]».
++package export
++
++import (
++	"encoding/json"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// jsonTags — список json-тегов полей структуры (порядок = порядок полей).
++func jsonTags(t reflect.Type) []string {
++	tags := make([]string, 0, t.NumField())
++	for i := 0; i < t.NumField(); i++ {
++		tags = append(tags, strings.Split(t.Field(i).Tag.Get("json"), ",")[0])
++	}
++	return tags
++}
++
++// TestJSONKeyOrder — порядок ключей jsonLead/brief по RECON §9 дословно
++// (Review Focus №3) + 2 хвостовых поля в конец.
++func TestJSONKeyOrder(t *testing.T) {
++	wantLead := []string{
++		"id", "run_id", "kind", "name", "niche", "categories", "address",
++		"district", "phone", "phones", "socials", "bookings", "rating",
++		"reviews", "site_yandex", "site_2gis", "yandex_url", "2gis_url",
++		"confidence", "score", "value", "tier", "why", "has_phone",
++		"fingerprint", "sent_to_tg", "created_at", "solvency", "solvency_why",
++		"last_review_at", "branch_count",
++	}
++	if got := jsonTags(reflect.TypeOf(JSONLead{})); !reflect.DeepEqual(got, wantLead) {
++		t.Errorf("ключи jsonLead:\n  %v\nожидалось:\n  %v", got, wantLead)
++	}
++	wantBrief := []string{
++		"name", "niche", "categories", "city", "language", "address",
++		"district", "phones", "socials", "bookings", "rating", "reviews",
++		"value", "tier", "why", "has_website", "sources", "source_urls",
++		"suggested_prompt", "solvency", "solvency_why", "last_review_at",
++		"branch_count",
++	}
++	if got := jsonTags(reflect.TypeOf(Brief{})); !reflect.DeepEqual(got, wantBrief) {
++		t.Errorf("ключи brief:\n  %v\nожидалось:\n  %v", got, wantBrief)
++	}
++}
++
++// fullLead — fixture с двумя телефонами, соцсетями, записью и true в
++// SentToTg (вывод обязан быть false, R11).
++var fullLead = store.Lead{
++	ID: 1, RunID: 7, Kind: "single", Name: "Шоколад", Niche: "кофейни",
++	Categories: []string{"кофе", "десерты"},
++	Socials:    []string{"https://t.me/x", "https://vk.com/y"},
++	Bookings:   []string{"https://booking.example"},
++	Address:    "ул. Баумана, 1", Phone: "78432911016, 78432911017",
++	Rating: 5, Reviews: 59, SiteYandex: true, Site2gis: false,
++	YandexURL:  "https://yandex.ru/maps/org/1",
++	Confidence: 0.93, Score: 97.8, Value: 92, Tier: "A",
++	Why: "solvency 97.8/115", HasPhone: true, SentToTg: true,
++	Fingerprint: "aa11", CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
++	Solvency: 91.4, SolvencyWhy: "итог",
++	LastReviewAt: ptrTime(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)),
++	BranchCount:  ptrInt(3),
++}
++
++// minimalLead — без phone/socials/bookings/categories: omitempty-ключей
++// нет, categories → [].
++var minimalLead = store.Lead{
++	ID: 2, RunID: 7, Kind: "single", Name: "Минимал",
++	Fingerprint: "bb22", CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
++}
++
++// TestWriteLeadsJSONL — объект на строку: полная строка fixture байт-в-байт
++// (порядок ключей, float-формат, R11), omitempty-строка минимала.
++func TestWriteLeadsJSONL(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "leads.jsonl")
++	if err := writeLeadsJSONL(path, []store.Lead{fullLead, minimalLead}); err != nil {
++		t.Fatalf("writeLeadsJSONL: %v", err)
++	}
++
++	raw := readRaw(t, path)
++	if strings.Contains(string(raw), "\r") {
++		t.Errorf("leads.jsonl содержит CR — нужен LF")
++	}
++	want := `{"id":1,"run_id":7,"kind":"single","name":"Шоколад","niche":"кофейни","categories":["кофе","десерты"],"address":"ул. Баумана, 1","district":"","phone":"78432911016, 78432911017","phones":["78432911016","78432911017"],"socials":["https://t.me/x","https://vk.com/y"],"bookings":["https://booking.example"],"rating":5,"reviews":59,"site_yandex":true,"site_2gis":false,"yandex_url":"https://yandex.ru/maps/org/1","2gis_url":"","confidence":0.93,"score":97.8,"value":92,"tier":"A","why":"solvency 97.8/115","has_phone":true,"fingerprint":"aa11","sent_to_tg":false,"created_at":"2026-12-01T10:00:00Z","solvency":91.4,"solvency_why":"итог","last_review_at":"2026-11-30T09:00:00Z","branch_count":3}` + "\n" +
++		`{"id":2,"run_id":7,"kind":"single","name":"Минимал","niche":"","categories":[],"address":"","district":"","phone":"","rating":0,"reviews":0,"site_yandex":false,"site_2gis":false,"yandex_url":"","2gis_url":"","confidence":0,"score":0,"value":0,"tier":"","why":"","has_phone":false,"fingerprint":"bb22","sent_to_tg":false,"created_at":"2026-12-01T10:00:00Z","solvency":0,"solvency_why":"","last_review_at":null,"branch_count":null}` + "\n"
++	if string(raw) != want {
++		t.Errorf("leads.jsonl:\n  %s\nожидалось:\n  %s", raw, want)
++	}
++}
++
++// TestWriteLeadsJSON — массив одной строкой; пустой прогон → «[]»
++// (minor ревью батча 1).
++func TestWriteLeadsJSON(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "leads.json")
++	if err := writeLeadsJSON(path, []store.Lead{fullLead}); err != nil {
++		t.Fatalf("writeLeadsJSON: %v", err)
++	}
++	raw := readRaw(t, path)
++	if n := strings.Count(string(raw), "\n"); n != 1 {
++		t.Errorf("leads.json: %d переводов строки, хочу 1 (массив одной строкой)", n)
++	}
++	var arr []map[string]any
++	if err := json.Unmarshal(raw, &arr); err != nil {
++		t.Fatalf("разбор массива: %v", err)
++	}
++	if len(arr) != 1 || arr[0]["name"] != "Шоколад" {
++		t.Fatalf("массив: %d элементов, имя %v", len(arr), arr[0]["name"])
++	}
++	if _, ok := arr[0]["2gis_url"]; !ok {
++		t.Errorf("ключа «2gis_url» нет (RECON §9)")
++	}
++
++	empty := filepath.Join(dir, "empty.json")
++	if err := writeLeadsJSON(empty, nil); err != nil {
++		t.Fatalf("writeLeadsJSON(nil): %v", err)
++	}
++	if got := string(readRaw(t, empty)); got != "[]\n" {
++		t.Errorf("пустой прогон: %q, хочу \"[]\\n\"", got)
++	}
++}
++
++// TestWriteBriefs — brief на строку: полный набор ключей fixture,
++// sources/source_urls по непустым URL (yandex, потом 2gis), language «ru».
++func TestWriteBriefs(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "site_briefs.jsonl")
++	city := "Казань"
++	if err := writeBriefs(path, []store.Lead{fullLead}, city); err != nil {
++		t.Fatalf("writeBriefs: %v", err)
++	}
++	raw := readRaw(t, path)
++	prompt := suggestedPrompt(fullLead, city)
++	want := `{"name":"Шоколад","niche":"кофейни","categories":["кофе","десерты"],"city":"Казань","language":"ru","address":"ул. Баумана, 1","district":"","phones":["78432911016","78432911017"],"socials":["https://t.me/x","https://vk.com/y"],"bookings":["https://booking.example"],"rating":5,"reviews":59,"value":92,"tier":"A","why":"solvency 97.8/115","has_website":true,"sources":["yandex"],"source_urls":{"yandex":"https://yandex.ru/maps/org/1"},"suggested_prompt":"` + prompt + `","solvency":91.4,"solvency_why":"итог","last_review_at":"2026-11-30T09:00:00Z","branch_count":3}` + "\n"
++	if string(raw) != want {
++		t.Errorf("site_briefs.jsonl:\n  %s\nожидалось:\n  %s", raw, want)
++	}
++
++	// Обе карты: sources в порядке yandex, 2gis; source_urls с обоими ключами.
++	both := store.Lead{
++		ID: 3, RunID: 7, Kind: "chain", Name: "Две карты", Niche: "кофейни",
++		Address: "ул. Баумана, 2", Phone: "78432911018", Rating: 4.5,
++		Reviews: 60, SiteYandex: true, Site2gis: true,
++		YandexURL: "https://yandex.ru/maps/org/y2",
++		TwogisURL: "https://2gis.ru/kazan/t2",
++		Score:     90, Value: 88, Tier: "B", Why: "w", HasPhone: true,
++		Fingerprint: "cc33", CreatedAt: fullLead.CreatedAt, Solvency: 88,
++	}
++	path2 := filepath.Join(dir, "both.jsonl")
++	if err := writeBriefs(path2, []store.Lead{both}, city); err != nil {
++		t.Fatalf("writeBriefs(both): %v", err)
++	}
++	var b map[string]any
++	if err := json.Unmarshal(readRaw(t, path2), &b); err != nil {
++		t.Fatalf("разбор brief: %v", err)
++	}
++	if !reflect.DeepEqual(b["sources"], []any{"yandex", "2gis"}) {
++		t.Errorf("sources = %v, хочу [yandex 2gis]", b["sources"])
++	}
++	wantURLs := map[string]any{
++		"yandex": "https://yandex.ru/maps/org/y2",
++		"2gis":   "https://2gis.ru/kazan/t2",
++	}
++	if !reflect.DeepEqual(b["source_urls"], wantURLs) {
++		t.Errorf("source_urls = %v, хочу %v", b["source_urls"], wantURLs)
++	}
++	if b["suggested_prompt"] != suggestedPrompt(both, city) {
++		t.Errorf("suggested_prompt не совпал с suggestedPrompt()")
++	}
++	if _, ok := b["phones"]; !ok {
++		t.Errorf("ключа phones нет (телефон непустой)")
++	}
++}
++
++// TestSuggestedPrompt — шаблон перенесён из postproc дословно: три кейса
++// (адрес пуст/есть, сайта нет/есть, телефона нет) — точные строки.
++func TestSuggestedPrompt(t *testing.T) {
++	const tail = " Собери структуру под нишу: первый экран с оффером, услуги, преимущества, отзывы, контакты и кнопку связи. Не придумывай факты, которых нет в данных."
++	cases := []struct {
++		name string
++		l    store.Lead
++		city string
++		want string
++	}{
++		{
++			name: "адрес есть, телефона нет, сайт есть",
++			l: store.Lead{
++				Name: "Две карты", Niche: "кофейни", Address: "ул. Баумана, 2",
++				Rating: 4.5, Reviews: 60, Site2gis: true,
++			},
++			city: "Казань",
++			want: "Сделай современный одностраничный лендинг на русском для «Две карты» (ниша: кофейни) в городе Казань. Адрес: ул. Баумана, 2." +
++				" Рейтинг 4.5, отзывов: 60. У бизнеса есть сайт." + tail,
++		},
++		{
++			name: "адрес пуст, телефона нет, сайта нет",
++			l: store.Lead{
++				Name: "Кофейня", Niche: "кофейни", Rating: 4.7, Reviews: 12,
++			},
++			city: "Казань",
++			want: "Сделай современный одностраничный лендинг на русском для «Кофейня» (ниша: кофейни) в городе Казань. Адрес: не указан." +
++				" Рейтинг 4.7, отзывов: 12. Своего сайта у бизнеса нет." + tail,
++		},
++		{
++			name: "два телефона, сайт есть",
++			l: store.Lead{
++				Name: "Шоколад", Niche: "кофейни", Address: "ул. Баумана, 1",
++				Phone: "78432911016, 78432911017", Rating: 5, Reviews: 59,
++				SiteYandex: true,
++			},
++			city: "Казань",
++			want: "Сделай современный одностраничный лендинг на русском для «Шоколад» (ниша: кофейни) в городе Казань. Адрес: ул. Баумана, 1." +
++				" Телефон: 78432911016, 78432911017." +
++				" Рейтинг 5.0, отзывов: 59. У бизнеса есть сайт." + tail,
++		},
++	}
++	for _, c := range cases {
++		if got := suggestedPrompt(c.l, c.city); got != c.want {
++			t.Errorf("%s:\n  %s\nожидалось:\n  %s", c.name, got, c.want)
++		}
++	}
++}
++
++// TestJSONLTailNull — хвост null для nil last_review_at/branch_count стоит
++// в конце объекта (после solvency_why).
++func TestJSONLTailNull(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "tail.jsonl")
++	if err := writeLeadsJSONL(path, []store.Lead{minimalLead}); err != nil {
++		t.Fatalf("writeLeadsJSONL: %v", err)
++	}
++	line := strings.TrimRight(string(readRaw(t, path)), "\n")
++	if !strings.HasSuffix(line, `,"last_review_at":null,"branch_count":null}`) {
++		t.Errorf("хвост строки: %s", line[len(line)-80:])
++	}
++}
++
++// TestWriteBriefsEmptyCategories — categories nil → [] в brief (ключ есть).
++func TestWriteBriefsEmptyCategories(t *testing.T) {
++	dir := t.TempDir()
++	path := filepath.Join(dir, "b.jsonl")
++	if err := writeBriefs(path, []store.Lead{minimalLead}, "Казань"); err != nil {
++		t.Fatalf("writeBriefs: %v", err)
++	}
++	var b map[string]any
++	if err := json.Unmarshal(readRaw(t, path), &b); err != nil {
++		t.Fatalf("разбор brief: %v", err)
++	}
++	cats, ok := b["categories"].([]any)
++	if !ok || len(cats) != 0 {
++		t.Errorf("categories = %v, хочу пустой массив", b["categories"])
++	}
++	if b["language"] != "ru" {
++		t.Errorf("language = %v, хочу ru", b["language"])
++	}
++}
++
++// Тест-хелперы-указатели: имена свои (хелперы csv_test не переименовывать).
++func ptrTime(v time.Time) *time.Time { return &v }
++func ptrInt(v int) *int              { return &v }
+diff --git a/parser/v2/internal/export/summary.go b/parser/v2/internal/export/summary.go
+new file mode 100644
+index 0000000..1b27600
+--- /dev/null
++++ b/parser/v2/internal/export/summary.go
+@@ -0,0 +1,93 @@
++// summary.json (Ф5, V2-SPEC §7): город/статус/время прогона, блок stats
++// (13 счётчиков, sent_tg всегда 0 — R11, site_checks/social_checks не
++// входят — они только в CLI status) и files — 12 имён относительно
++// storage.export_dir в эталонном порядке (R7, без путей, без summary.json).
++// Формат — Encoder с SetIndent 2 пробела и без HTML-эскейпов (как эталон).
++package export
++
++import (
++	"encoding/json"
++	"os"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// Summary — структура summary.json: порядок ключей = порядок полей.
++type Summary struct {
++	City       string       `json:"city"`
++	Status     string       `json:"status"`
++	StartedAt  string       `json:"started_at"`
++	FinishedAt *string      `json:"finished_at"` // null, пока прогон идёт
++	Stats      SummaryStats `json:"stats"`
++	Files      []string     `json:"files"`
++}
++
++// SummaryStats — блок stats summary.json (§7). Отдельная от Stats
++// (export.go): без site_checks/social_checks.
++type SummaryStats struct {
++	Orgs        int `json:"orgs"`
++	OrgsYandex  int `json:"orgs_yandex"`
++	Orgs2gis    int `json:"orgs_2gis"`
++	Details     int `json:"details"`
++	Leads       int `json:"leads"`
++	Incomplete  int `json:"incomplete"`
++	Single      int `json:"single"`
++	TierA       int `json:"tier_a"`
++	TierB       int `json:"tier_b"`
++	TierC       int `json:"tier_c"`
++	SentTg      int `json:"sent_tg"` // всегда 0 (R11)
++	PendingJobs int `json:"pending_jobs"`
++	FailedJobs  int `json:"failed_jobs"`
++}
++
++// summaryFileOrder — files в эталонном порядке: имена файлов относительно
++// каталога экспорта (R7), без summary.json.
++var summaryFileOrder = []string{
++	"leads.csv", "tier_a.csv", "tier_b.csv", "tier_c.csv",
++	"single_source.csv", "incomplete.csv", "all_leads.csv",
++	"leads.jsonl", "leads.json", "site_briefs.jsonl",
++	"errors.csv", "ambiguous.csv",
++}
++
++// buildSummary собирает Summary прогона: счётчики из наборов WriteAll
++// (leads/incomplete — passing; single — ВСЕ passing kind=single, включая
++// без телефона — как в эталоне 517; tier_* — наборы с телефоном).
++func buildSummary(in Input, passing, incomplete, tierA, tierB, tierC []store.Lead) Summary {
++	s := Summary{
++		City:      in.Run.City,
++		Status:    in.Run.Status,
++		StartedAt: in.Run.StartedAt.UTC().Format(time.RFC3339),
++		Files:     summaryFileOrder,
++	}
++	if in.Run.FinishedAt != nil {
++		v := in.Run.FinishedAt.UTC().Format(time.RFC3339)
++		s.FinishedAt = &v
++	}
++	single := 0
++	for _, l := range passing {
++		if l.Kind == "single" {
++			single++
++		}
++	}
++	s.Stats = SummaryStats{
++		Orgs: in.Orgs.Total, OrgsYandex: in.Orgs.Yandex, Orgs2gis: in.Orgs.Twogis,
++		Details: in.Orgs.Details, Leads: len(passing), Incomplete: len(incomplete),
++		Single: single, TierA: len(tierA), TierB: len(tierB), TierC: len(tierC),
++		SentTg: 0, PendingJobs: in.PendingJobs, FailedJobs: in.FailedJobs,
++	}
++	return s
++}
++
++// writeSummary пишет summary.json: отступ 2 пробела, без HTML-эскейпов.
++func writeSummary(path string, s Summary) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	defer f.Close()
++	enc := json.NewEncoder(f)
++	enc.SetEscapeHTML(false)
++	enc.SetIndent("", "  ")
++	return enc.Encode(s)
++}
+diff --git a/parser/v2/internal/export/writeall.go b/parser/v2/internal/export/writeall.go
+new file mode 100644
+index 0000000..b05360b
+--- /dev/null
++++ b/parser/v2/internal/export/writeall.go
+@@ -0,0 +1,138 @@
++// WriteAll — оркестрация всех выгрузок v2 (Ф5, V2-SPEC §7): перенос
++// postproc.WriteAll. ЕДИНАЯ точка проверки порога threshold.Pass — ровно
++// один раз на лид; не прошедшие не попадают ни в один файл, причина —
++// threshold.RejectReason. Наборы: tier_* — has_phone, score DESC/id ASC;
++// leads.csv/json/briefs — has_phone; all_leads/jsonl — все passing;
++// single_source — has_phone и kind=single; incomplete — passing без
++// телефона; errors/ambiguous — вход как есть (без порога). 12 файлов +
++// summary.json последним; Report.Files — строки данных (без шапки).
++package export
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"sort"
++
++	"evanora/parser/v2/internal/store"
++	"evanora/parser/v2/internal/threshold"
++)
++
++// Limits — порог допуска R5 (границы включительные, threshold.Pass).
++type Limits struct {
++	MinReviews int
++	MinRating  float64
++}
++
++// Input — данные одного прогона для WriteAll (Ф6 собирает из store).
++type Input struct {
++	Run         store.Run
++	Limits      Limits
++	Leads       []store.Lead
++	Errors      []store.ErrorRow
++	Ambiguous   []store.AmbiguousRow
++	Orgs        store.OrgCounts
++	PendingJobs int
++	FailedJobs  int
++}
++
++// Report — сводка перегенерации: файл → строк данных (без шапки) и
++// причина отсева порога → число лидов.
++type Report struct {
++	Files    map[string]int
++	Excluded map[string]int
++}
++
++// filter — подмножество лидов по предикату (порядок входа сохраняется).
++func filter(in []store.Lead, ok func(store.Lead) bool) []store.Lead {
++	out := make([]store.Lead, 0, len(in))
++	for _, l := range in {
++		if ok(l) {
++			out = append(out, l)
++		}
++	}
++	return out
++}
++
++// WriteAll пишет все 13 файлов §7 в каталог dir.
++func WriteAll(dir string, in Input) (*Report, error) {
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
++	}
++	rep := &Report{Files: map[string]int{}, Excluded: map[string]int{}}
++
++	// ЕДИНАЯ точка проверки порога для ВСЕХ выгрузок.
++	passing := make([]store.Lead, 0, len(in.Leads))
++	for _, l := range in.Leads {
++		if threshold.Pass(l.Reviews, l.Rating, in.Limits.MinReviews, in.Limits.MinRating) {
++			passing = append(passing, l)
++		} else {
++			rep.Excluded[threshold.RejectReason(l.Reviews, l.Rating, in.Limits.MinReviews, in.Limits.MinRating)]++
++		}
++	}
++
++	withPhone := filter(passing, func(l store.Lead) bool { return l.HasPhone })
++	byTier := func(t string) []store.Lead {
++		out := filter(withPhone, func(l store.Lead) bool { return l.Tier == t })
++		sort.Slice(out, func(i, j int) bool {
++			if out[i].Score != out[j].Score {
++				return out[i].Score > out[j].Score
++			}
++			return out[i].ID < out[j].ID
++		})
++		return out
++	}
++	tierA, tierB, tierC := byTier("A"), byTier("B"), byTier("C")
++	singles := filter(withPhone, func(l store.Lead) bool { return l.Kind == "single" })
++	incomplete := filter(passing, func(l store.Lead) bool { return !l.HasPhone })
++
++	csvSets := map[string][]store.Lead{
++		"leads.csv":         withPhone,
++		"tier_a.csv":        tierA,
++		"tier_b.csv":        tierB,
++		"tier_c.csv":        tierC,
++		"single_source.csv": singles,
++		"incomplete.csv":    incomplete,
++		"all_leads.csv":     passing, // все passing, включая без телефона
++	}
++	for _, name := range []string{"leads.csv", "tier_a.csv", "tier_b.csv",
++		"tier_c.csv", "single_source.csv", "incomplete.csv", "all_leads.csv"} {
++		if err := writeLeadsCSV(filepath.Join(dir, name), csvSets[name]); err != nil {
++			return nil, fmt.Errorf("%s: %w", name, err)
++		}
++		rep.Files[name] = len(csvSets[name])
++	}
++
++	if err := writeLeadsJSON(filepath.Join(dir, "leads.json"), withPhone); err != nil {
++		return nil, fmt.Errorf("leads.json: %w", err)
++	}
++	rep.Files["leads.json"] = len(withPhone)
++
++	if err := writeLeadsJSONL(filepath.Join(dir, "leads.jsonl"), passing); err != nil {
++		return nil, fmt.Errorf("leads.jsonl: %w", err)
++	}
++	rep.Files["leads.jsonl"] = len(passing)
++
++	if err := writeBriefs(filepath.Join(dir, "site_briefs.jsonl"), withPhone, in.Run.City); err != nil {
++		return nil, fmt.Errorf("site_briefs.jsonl: %w", err)
++	}
++	rep.Files["site_briefs.jsonl"] = len(withPhone)
++
++	if err := writeErrorsCSV(filepath.Join(dir, "errors.csv"), in.Errors); err != nil {
++		return nil, fmt.Errorf("errors.csv: %w", err)
++	}
++	rep.Files["errors.csv"] = len(in.Errors)
++
++	if err := writeAmbiguousCSV(filepath.Join(dir, "ambiguous.csv"), in.Ambiguous); err != nil {
++		return nil, fmt.Errorf("ambiguous.csv: %w", err)
++	}
++	rep.Files["ambiguous.csv"] = len(in.Ambiguous)
++
++	// summary.json — последним (13-й файл).
++	if err := writeSummary(filepath.Join(dir, "summary.json"),
++		buildSummary(in, passing, incomplete, tierA, tierB, tierC)); err != nil {
++		return nil, fmt.Errorf("summary.json: %w", err)
++	}
++
++	return rep, nil
++}
+diff --git a/parser/v2/internal/export/writeall_test.go b/parser/v2/internal/export/writeall_test.go
+new file mode 100644
+index 0000000..f3ec00c
+--- /dev/null
++++ b/parser/v2/internal/export/writeall_test.go
+@@ -0,0 +1,277 @@
++// Тесты WriteAll (Ф5, V2-SPEC §7): единая точка порога (Review Focus №1),
++// наборы файлов как postproc, сортировка tier (score DESC, id ASC),
++// summary.json — порядок ключей §7, files — 12 имён в эталонном порядке
++// (R7), sent_tg=0 (R11), пустой прогон — все 13 файлов с нулями.
++package export
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++	"evanora/parser/v2/internal/threshold"
++)
++
++// objectKeys — порядок ключей верхнего уровня JSON-объекта (потоковый
++// разбор: карта порядок не хранит).
++func objectKeys(t *testing.T, raw string) []string {
++	t.Helper()
++	dec := json.NewDecoder(strings.NewReader(raw))
++	tok, err := dec.Token()
++	if err != nil {
++		t.Fatalf("token: %v", err)
++	}
++	if d, ok := tok.(json.Delim); !ok || d != '{' {
++		t.Fatalf("ожидался JSON-объект, получено %v", tok)
++	}
++	var keys []string
++	for dec.More() {
++		keyTok, err := dec.Token()
++		if err != nil {
++			t.Fatalf("ключ: %v", err)
++		}
++		key, ok := keyTok.(string)
++		if !ok {
++			t.Fatalf("ключ не строка: %v", keyTok)
++		}
++		keys = append(keys, key)
++		var skip any
++		if err := dec.Decode(&skip); err != nil {
++			t.Fatalf("значение ключа %q: %v", key, err)
++		}
++	}
++	if _, err := dec.Token(); err != nil { // закрывающая скобка
++		t.Fatalf("конец объекта: %v", err)
++	}
++	return keys
++}
++
++// writeallFixture — 4 passing-лида + 1 ниже порога: A×2 с равным score
++// (сортировка id ASC), B с телефоном, single без телефона.
++func writeallFixture() (Input, []store.Lead) {
++	at := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
++	mk := func(id int64, name string, tier string, phone string, kind string,
++		rating float64, reviews int, score float64) store.Lead {
++		return store.Lead{
++			ID: id, RunID: 7, Kind: kind, Name: name, Niche: "кофейни",
++			Phone: phone, Rating: rating, Reviews: reviews,
++			Score: score, Value: score - 5, Tier: tier, Why: "w",
++			HasPhone: phone != "", Fingerprint: name,
++			CreatedAt: at, Solvency: score - 5, SolvencyWhy: "итог",
++		}
++	}
++	leads := []store.Lead{
++		mk(1, "Альфа", "A", "7901", "chain", 5, 59, 97.8),
++		mk(2, "Бета", "A", "7902", "chain", 4.9, 61, 97.8),
++		mk(3, "Гамма", "B", "7903", "chain", 4.5, 60, 90),
++		mk(4, "Дельта", "C", "", "single", 4.5, 60, 80),
++		mk(5, "Эпсилон", "C", "7905", "single", 3, 10, 50), // ниже порога
++	}
++	in := Input{
++		Run: store.Run{
++			City: "Казань", Status: "finished", StartedAt: at,
++			FinishedAt: ptrTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)),
++		},
++		Limits: Limits{MinReviews: 50, MinRating: 4.0},
++		Leads:  leads,
++		Errors: []store.ErrorRow{{
++			Stage: "list", Source: "yandex", Ref: "кафе@район#3",
++			Message: "fetch after retries: http 502", CreatedAt: at,
++		}},
++		Ambiguous: []store.AmbiguousRow{{
++			YandexName: "Шоколад", YandexURL: "https://yandex.ru/maps/org/y1",
++			TwogisName: "Шоколад", TwogisURL: "https://2gis.ru/kazan/t1",
++			Confidence: 0.72, Method: "name+near",
++		}},
++		Orgs:        store.OrgCounts{Total: 3, Yandex: 2, Twogis: 1, Details: 1},
++		PendingJobs: 2, FailedJobs: 1,
++	}
++	return in, leads
++}
++
++// TestWriteAll — порог, наборы, сортировка тира, summary (§7).
++func TestWriteAll(t *testing.T) {
++	dir := t.TempDir()
++	in, _ := writeallFixture()
++	rep, err := WriteAll(dir, in)
++	if err != nil {
++		t.Fatalf("WriteAll: %v", err)
++	}
++
++	// Все 13 файлов существуют.
++	for _, name := range FileNames {
++		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
++			t.Errorf("нет файла %s: %v", name, err)
++		}
++	}
++
++	// Report.Files — строки данных (без шапки).
++	wantFiles := map[string]int{
++		"leads.csv": 3, "tier_a.csv": 2, "tier_b.csv": 1, "tier_c.csv": 0,
++		"single_source.csv": 0, "incomplete.csv": 1, "all_leads.csv": 4,
++		"leads.jsonl": 4, "leads.json": 3, "site_briefs.jsonl": 3,
++		"errors.csv": 1, "ambiguous.csv": 1,
++	}
++	if !reflect.DeepEqual(rep.Files, wantFiles) {
++		t.Errorf("Report.Files:\n  %v\nожидалось:\n  %v", rep.Files, wantFiles)
++	}
++
++	// Единая точка порога: Эпсилон (10 отзывов, рейтинг 3) не в одном файле.
++	wantExcluded := map[string]int{
++		threshold.RejectReason(10, 3, 50, 4): 1,
++	}
++	if !reflect.DeepEqual(rep.Excluded, wantExcluded) {
++		t.Errorf("Report.Excluded:\n  %v\nожидалось:\n  %v", rep.Excluded, wantExcluded)
++	}
++
++	// tier_a.csv: 2 строки, равный score → id ASC (Альфа, Бета).
++	rows := readCSVRowsBOM(t, filepath.Join(dir, "tier_a.csv"))
++	if len(rows) != 3 {
++		t.Fatalf("tier_a.csv строк = %d, хочу 3 (шапка + 2)", len(rows))
++	}
++	if rows[1][0] != "Альфа" || rows[2][0] != "Бета" {
++		t.Errorf("порядок tier_a: %s, %s — хочу Альфа, Бета", rows[1][0], rows[2][0])
++	}
++
++	// single_source.csv — только kind=single С телефоном (Дельта без телефона
++	// не попадает: пусто, кроме шапки).
++	rows = readCSVRowsBOM(t, filepath.Join(dir, "single_source.csv"))
++	if len(rows) != 1 {
++		t.Fatalf("single_source.csv строк = %d, хочу 1 (только шапка)", len(rows))
++	}
++
++	// incomplete.csv — passing без телефона (Дельта).
++	rows = readCSVRowsBOM(t, filepath.Join(dir, "incomplete.csv"))
++	if len(rows) != 2 || rows[1][0] != "Дельта" {
++		t.Fatalf("incomplete.csv: %d строк, первая %v — хочу Дельта", len(rows)-1, rows[1:])
++	}
++
++	// leads.jsonl — все passing (4), лид ниже порога не попал.
++	jsonl := string(readRaw(t, filepath.Join(dir, "leads.jsonl")))
++	if n := strings.Count(jsonl, "\n"); n != 4 {
++		t.Errorf("leads.jsonl строк = %d, хочу 4", n)
++	}
++	if strings.Contains(jsonl, "Эпсилон") {
++		t.Errorf("лид ниже порога попал в leads.jsonl")
++	}
++
++	// summary.json: порядок ключей §7, значения, files — эталонный порядок.
++	raw := string(readRaw(t, filepath.Join(dir, "summary.json")))
++	if got := objectKeys(t, raw); !reflect.DeepEqual(got,
++		[]string{"city", "status", "started_at", "finished_at", "stats", "files"}) {
++		t.Errorf("ключи summary = %v", got)
++	}
++	var sum map[string]json.RawMessage
++	if err := json.Unmarshal([]byte(raw), &sum); err != nil {
++		t.Fatalf("разбор summary: %v", err)
++	}
++	if got := objectKeys(t, string(sum["stats"])); !reflect.DeepEqual(got,
++		[]string{"orgs", "orgs_yandex", "orgs_2gis", "details", "leads",
++			"incomplete", "single", "tier_a", "tier_b", "tier_c", "sent_tg",
++			"pending_jobs", "failed_jobs"}) {
++		t.Errorf("ключи stats = %v", got)
++	}
++	var stats map[string]int
++	if err := json.Unmarshal(sum["stats"], &stats); err != nil {
++		t.Fatalf("разбор stats: %v", err)
++	}
++	wantStats := map[string]int{
++		"orgs": 3, "orgs_yandex": 2, "orgs_2gis": 1, "details": 1,
++		"leads": 4, "incomplete": 1, "single": 1, "tier_a": 2, "tier_b": 1,
++		"tier_c": 0, "sent_tg": 0, "pending_jobs": 2, "failed_jobs": 1,
++	}
++	if !reflect.DeepEqual(stats, wantStats) {
++		t.Errorf("stats:\n  %v\nожидалось:\n  %v", stats, wantStats)
++	}
++	var files []string
++	if err := json.Unmarshal(sum["files"], &files); err != nil {
++		t.Fatalf("разбор files: %v", err)
++	}
++	wantOrder := []string{
++		"leads.csv", "tier_a.csv", "tier_b.csv", "tier_c.csv",
++		"single_source.csv", "incomplete.csv", "all_leads.csv",
++		"leads.jsonl", "leads.json", "site_briefs.jsonl",
++		"errors.csv", "ambiguous.csv",
++	}
++	if !reflect.DeepEqual(files, wantOrder) {
++		t.Errorf("files:\n  %v\nожидалось:\n  %v", files, wantOrder)
++	}
++	if !strings.Contains(raw, `"started_at": "2026-12-01T08:00:00Z"`) ||
++		!strings.Contains(raw, `"finished_at": "2026-12-01T09:00:00Z"`) {
++		t.Errorf("started_at/finished_at не RFC3339: %s", raw)
++	}
++}
++
++// TestWriteAllEmptyRun — пустой прогон: все 13 файлов, CSV — только шапка,
++// leads.json — «[]», jsonl/briefs пусты, summary — нули, finished_at null.
++func TestWriteAllEmptyRun(t *testing.T) {
++	dir := t.TempDir()
++	in := Input{
++		Run: store.Run{
++			City: "Казань", Status: "running",
++			StartedAt: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC),
++		},
++		Limits: Limits{MinReviews: 50, MinRating: 4.0},
++	}
++	rep, err := WriteAll(dir, in)
++	if err != nil {
++		t.Fatalf("WriteAll: %v", err)
++	}
++
++	for _, name := range FileNames {
++		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
++			t.Errorf("нет файла %s: %v", name, err)
++		}
++	}
++
++	// Лидовые CSV — только шапка; errors/ambiguous — BOM + шапка.
++	leadsCSV := string(readRaw(t, filepath.Join(dir, "leads.csv")))
++	if leadsCSV != strings.Join(CSVHeader, ";")+"\n" {
++		t.Errorf("leads.csv = %q", leadsCSV)
++	}
++	for name, header := range map[string]string{
++		"errors.csv":    "stage;source;ref;message;created_at",
++		"ambiguous.csv": "yandex_name;yandex_phone;yandex_url;2gis_name;2gis_phone;2gis_url;confidence;method",
++	} {
++		raw := readRaw(t, filepath.Join(dir, name))
++		if !strings.HasPrefix(string(raw), string(wantBOM)+header+"\n") {
++			t.Errorf("%s = %q — хочу BOM + шапка", name, raw)
++		}
++	}
++
++	if got := string(readRaw(t, filepath.Join(dir, "leads.json"))); got != "[]\n" {
++		t.Errorf("leads.json = %q, хочу \"[]\\n\"", got)
++	}
++	if got := readRaw(t, filepath.Join(dir, "leads.jsonl")); len(got) != 0 {
++		t.Errorf("leads.jsonl не пуст: %q", got)
++	}
++
++	raw := string(readRaw(t, filepath.Join(dir, "summary.json")))
++	if !strings.Contains(raw, `"finished_at": null`) {
++		t.Errorf("finished_at не null: %s", raw)
++	}
++	var sum struct {
++		Stats map[string]int `json:"stats"`
++		Files []string       `json:"files"`
++	}
++	if err := json.Unmarshal([]byte(raw), &sum); err != nil {
++		t.Fatalf("разбор summary: %v", err)
++	}
++	for _, v := range sum.Stats {
++		if v != 0 {
++			t.Errorf("stats не нули: %v", sum.Stats)
++			break
++		}
++	}
++	if len(sum.Files) != 12 {
++		t.Errorf("files = %d имён, хочу 12", len(sum.Files))
++	}
++	if len(rep.Excluded) != 0 || len(rep.Files) != 12 {
++		t.Errorf("Report: Files %v, Excluded %v", rep.Files, rep.Excluded)
++	}
++}

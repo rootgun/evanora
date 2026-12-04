@@ -1,0 +1,442 @@
+diff --git a/docs/PARITY.md b/docs/PARITY.md
+index 25e55b5..4aed6b6 100644
+--- a/docs/PARITY.md
++++ b/docs/PARITY.md
+@@ -56,14 +56,14 @@
+ 
+ - **`quality.niche_value` / `tier_a_score` / `tier_b_score` игнорируются.** Причина: решение человека R2 (2026-12-01); при старте выводятся предупреждения. Зафиксировано: R2. Закрывается: Ф7.
+ - **Telegram/browser отсутствуют полностью.** По брифу; `sent_phones` и outcomes не переносятся. Причина: решение человека, бриф. Зафиксировано: бриф. Закрывается: не требуется.
+ - **CLI `-rubric=a,b` — один рубрик «a,b», без сплита по запятой.** Совпадает с семантикой v1: v1-флаг тоже был повторяемым и запятую не сплитил; запись — для полноты реестра, расхождения с v1 нет (minor ревью Ф2, решение Ф3). Причина: выбор v2. Зафиксировано: ревью Ф2, решение Ф3. Закрывается: Ф7.
+ 
+ ## 8. Сеть (Ф4)
+ 
+ - **Бэкофф ретраев `timeout_ms × (N−1)`.** Перед повторной попыткой N (N = 2..Retries+1) клиент ждёт `rate.timeout_ms × (N−1)`; интервалы v1 не дизассемблированы — в данных errors видно только ≈65 с между ретраями при config `retries=3, delay 1100+400`. Причина: «не восстановлено». Зафиксировано: RECON §1, план Ф4 (Task 2), леджер Ф4. Закрывается: Ф7 по живым ретраям.
+ - **Пауза delay±jitter перед КАЖДЫМ сетевым запросом, включая первый.** RECON §1 фиксирует паузу между запросами (ФАКТ: `delay 1100+400`), но была ли она перед первым запросом в v1 — неизвестно; v2 ставит её перед каждой попыткой, включая первую (тест: 4 попытки при `Retries=3` дают 7 пауз — 4 rate + 3 бэкофф). Причина: «не восстановлено» плюс выбор v2. Зафиксировано: RECON §1, план Ф4 (Task 1), леджер Ф4. Закрывается: Ф7.
+ - **4xx не ретраится.** Ретраятся сетевые ошибки/таймауты, HTTP 5xx и `sources.ErrBlocked`; прочие 4xx дают немедленную ошибку `http NNN for <url>`. 502 — ФАКТ из errors (`fetch <url> after retries: http 502 for <url>`, RECON §1); какие ещё коды ретраировались в v1 — неизвестно. Причина: «не восстановлено» плюс выбор v2. Зафиксировано: RECON §1, план Ф4 (Task 2), леджер Ф4. Закрывается: Ф7.
+-- **robots.txt — минимальный парсер v2 вместо colly-robotstxt.** Группы по User-agent (точное совпадение плюс `*`), Disallow/Allow как префиксы путей, побеждает самый длинный совпавший префикс, при равенстве — Allow, пустой `Disallow:` разрешает всё; точная семантика v1 (colly/robotstxt) не восстановлена. Ошибка загрузки, битый robots или 404 → allow-all (выбор v2). Сообщение `URL blocked by robots.txt` — строка v1 дословно. Ограничение минимального парсера: wildcards `*`/`$` в путях правил не поддерживаются — это осознанное ограничение минимального парсера v2; семантика v1 неизвестна — закрыть по живым robots в Ф7. Причина: решение человека R3 (2026-12-01) плюс «не восстановлено» плюс выбор v2. Зафиксировано: R3, план Ф4 (Task 3), леджер Ф4. Закрывается: Ф7 живыми robots.
++- **robots.txt — минимальный парсер v2 вместо colly-robotstxt.** Группы по User-agent (совпадение имени агента без учёта регистра — `strings.EqualFold`, точное имя, не подстрока; плюс группа `*`), Disallow/Allow как префиксы путей, побеждает самый длинный совпавший префикс, при равенстве — Allow, пустой `Disallow:` разрешает всё; точная семантика v1 (colly/robotstxt) не восстановлена. Сбой загрузки robots (сеть, 404, мусор — включая временный) кэширует allow-all на время жизни клиента — осознанный выбор v2, чтобы хост не дёргался повторно. Сообщение `URL blocked by robots.txt` — строка v1 дословно. Ограничение минимального парсера: wildcards `*`/`$` в путях правил не поддерживаются — это осознанное ограничение минимального парсера v2; семантика v1 неизвестна — закрыть по живым robots в Ф7. Причина: решение человека R3 (2026-12-01) плюс «не восстановлено» плюс выбор v2. Зафиксировано: R3, план Ф4 (Task 3), леджер Ф4. Закрывается: Ф7 живыми robots.
+ - **DDG inconclusive-маркеры `anomaly`/`captcha`/`challenge`.** Сравнение `strings.Contains` по HTML, приведённому к нижнему регистру; любой маркер при наличии ссылок всё равно даёт inconclusive. Точные маркеры v1 не восстановлены — это ПРЕДПОЛОЖЕНИЕ спеки §11a. Причина: ПРЕДПОЛОЖЕНИЕ §11a. Зафиксировано: спека §11a, план Ф4 (Task 5). Закрывается: Ф7 по реальным ответам DDG.
+ - **socials: авто-редиректы отключены (3xx = alive по первому ответу); HEAD с fallback GET при 405.** `CheckRedirect = ErrUseLastResponse`: 301/302 не разворачиваются, статус первого ответа сразу классифицируется как alive (R12: alive = 2xx/3xx). HEAD — основной метод, при 405 повторяется GET тем же клиентом. Причина: R12 (2026-12-01) плюс выбор v2 по §11a. Зафиксировано: R12, спека §11a, план Ф4 (Task 7). Закрывается: Ф7.
+-- **TTL кэша: `cache_days=0` → кэш всегда несвежий.** Свежесть = `checked_at + cache_days·24ч ≥ now`; при нуле этому условию не удовлетворяет ни одна запись, поэтому кэш не экономит ни одной сетевой проверки. В v1 параметры кэша не дизассемблированы. Причина: «не восстановлено». Зафиксировано: спека §11a, план Ф4 (Task 5). Закрывается: Ф7.
++- **TTL кэша: `cache_days<=0` → кэш всегда несвежий.** Свежесть = `checked_at + cache_days·24ч ≥ now`; при `cache_days<=0` проверка срабатывает коротким замыканием (`fresh` возвращает false без сравнения), кэш не читается и не экономит ни одной сетевой проверки. В v1 параметры кэша не дизассемблированы. Причина: «не восстановлено». Зафиксировано: спека §11a, план Ф4 (Task 5). Закрывается: Ф7.
+diff --git a/parser/v2/internal/config/config.go b/parser/v2/internal/config/config.go
+index 125d7fc..153cf89 100644
+--- a/parser/v2/internal/config/config.go
++++ b/parser/v2/internal/config/config.go
+@@ -234,27 +234,33 @@ func (c *Config) validate() error {
+ 	if c.Rate.TimeoutMS <= 0 {
+ 		return fail("rate.timeout_ms", "значение должно быть больше 0")
+ 	}
+ 	for _, r := range []struct {
+ 		field string
+ 		value int
+ 	}{
+ 		{"rate.delay_ms", c.Rate.DelayMS},
+ 		{"rate.jitter_ms", c.Rate.JitterMS},
+ 		{"rate.retries", c.Rate.Retries},
++		{"verify.delay_ms", c.Verify.DelayMS},
+ 		{"verify.max_per_run", c.Verify.MaxPerRun},
+ 		{"verify.cache_days", c.Verify.CacheDays},
+ 	} {
+ 		if r.value < 0 {
+ 			return fail(r.field, "значение не может быть отрицательным")
+ 		}
+ 	}
++	// verify.timeout_ms > 0: TimeoutMS <= 0 у http.Client означает «без
++	// таймаута», а не нулевой — проверка зависала бы вечно (§11a: 12s).
++	if c.Verify.TimeoutMS <= 0 {
++		return fail("verify.timeout_ms", "значение должно быть больше 0")
++	}
+ 	if c.Matching.CoordMeters <= 0 {
+ 		return fail("matching.coord_meters", "значение должно быть больше 0")
+ 	}
+ 	if !(c.Matching.NameThreshold > 0 && c.Matching.NameThreshold <= 1) {
+ 		return fail("matching.name_threshold", "значение должно быть в диапазоне (0, 1]")
+ 	}
+ 	return nil
+ }
+ 
+ // warnings перечисляет деградацию функциональности из-за пустых списков
+diff --git a/parser/v2/internal/config/config_test.go b/parser/v2/internal/config/config_test.go
+index 62776ba..c003f40 100644
+--- a/parser/v2/internal/config/config_test.go
++++ b/parser/v2/internal/config/config_test.go
+@@ -267,20 +267,22 @@ func TestLoadValidationErrors(t *testing.T) {
+ 		{"пробельный storage.export_dir", "  export_dir: out", `  export_dir: "   "`, "config: storage.export_dir:"},
+ 		{"min_reviews < 0", "min_reviews: 10", "min_reviews: -1", "config: filters.min_reviews:"},
+ 		{"min_rating: 5.5", "min_rating: 3.5", "min_rating: 5.5", "config: filters.min_rating:"},
+ 		{"min_rating: .nan", "min_rating: 3.5", "min_rating: .nan", "config: filters.min_rating:"},
+ 		{"city: пробелы", "city: Тест", `city: "   "`, "config: city:"},
+ 		{"max_pages: 0", "max_pages: 5", "max_pages: 0", "config: filters.max_pages:"},
+ 		{"timeout_ms: 0", "timeout_ms: 5000", "timeout_ms: 0", "config: rate.timeout_ms:"},
+ 		{"delay_ms < 0", "delay_ms: 100", "delay_ms: -1", "config: rate.delay_ms:"},
+ 		{"jitter_ms < 0", "jitter_ms: 50", "jitter_ms: -1", "config: rate.jitter_ms:"},
+ 		{"retries < 0", "retries: 2", "retries: -1", "config: rate.retries:"},
++		{"verify delay_ms < 0", "delay_ms: 1000", "delay_ms: -1", "config: verify.delay_ms:"},
++		{"verify timeout_ms: 0", "timeout_ms: 12000", "timeout_ms: 0", "config: verify.timeout_ms:"},
+ 		{"max_per_run < 0", "max_per_run: 10", "max_per_run: -1", "config: verify.max_per_run:"},
+ 		{"cache_days < 0", "cache_days: 7", "cache_days: -1", "config: verify.cache_days:"},
+ 		{"coord_meters: 0", "coord_meters: 40", "coord_meters: 0", "config: matching.coord_meters:"},
+ 		{"name_threshold: 0", "name_threshold: 0.8", "name_threshold: 0", "config: matching.name_threshold:"},
+ 		{"name_threshold: 1.5", "name_threshold: 0.8", "name_threshold: 1.5", "config: matching.name_threshold:"},
+ 		{"name_threshold: .nan", "name_threshold: 0.8", "name_threshold: .nan", "config: matching.name_threshold:"},
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			cfg, _, err := Load(writeConfig(t, strings.Replace(validConfigBody, tt.old, tt.new, 1)))
+@@ -348,21 +350,22 @@ func TestLoadTrimPathFields(t *testing.T) {
+ 		t.Errorf("ScorePath = %q, ожидалось %q (без пробелов)", cfg.ScorePath, want)
+ 	}
+ 	if want := filepath.Join(dir, "data/test.db"); cfg.Storage.DB != want {
+ 		t.Errorf("Storage.DB = %q, ожидалось %q (без пробелов)", cfg.Storage.DB, want)
+ 	}
+ 	if want := filepath.Join(dir, "out"); cfg.Storage.ExportDir != want {
+ 		t.Errorf("Storage.ExportDir = %q, ожидалось %q (без пробелов)", cfg.Storage.ExportDir, want)
+ 	}
+ }
+ 
+-// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
++// TestResolvePathCWDIndependent проверяет M4: база приводится к абсолютному
++// виду (filepath.Abs), поэтому результат не зависит от рабочего каталога
+ // процесса; пустое и абсолютное значения возвращаются как есть.
+ func TestResolvePathCWDIndependent(t *testing.T) {
+ 	got := resolvePath(filepath.Join("relative", "config", "dir"), filepath.Join("data", "db.sqlite"))
+ 	if !filepath.IsAbs(got) {
+ 		t.Errorf("resolvePath вернул относительный путь %q — зависимости от CWD нет быть не должно", got)
+ 	}
+ 	want, err := filepath.Abs(filepath.Join("relative", "config", "dir", "data", "db.sqlite"))
+ 	if err != nil {
+ 		t.Fatalf("Abs: %v", err)
+ 	}
+diff --git a/parser/v2/internal/fetch/robots.go b/parser/v2/internal/fetch/robots.go
+index 739e8f4..20e7e63 100644
+--- a/parser/v2/internal/fetch/robots.go
++++ b/parser/v2/internal/fetch/robots.go
+@@ -110,22 +110,23 @@ func parseRobots(txt string, userAgent string) *robotRules {
+ 		for _, a := range groups[i].agents {
+ 			if a == "*" {
+ 				return &robotRules{rules: groups[i].rules}
+ 			}
+ 		}
+ 	}
+ 	return &robotRules{}
+ }
+ 
+ // robotsAllowed решает, разрешает ли robots.txt хоста путь URL. Правила
+-// кэшируются на клиенте по ключу «scheme://host» — загрузка /robots.txt
+-// одного хоста происходит один раз. Загрузка идёт одним запросом request
++// кэшируются на клиенте по ключу «scheme://host»; при конкурентном первом
++// доступе возможна повторная загрузка /robots.txt одного хоста — мьютекс
++// защищает только карту кэша. Загрузка идёт одним запросом request
+ // (пауза/timeout клиента, НЕ Fetch-ретраи); любой сбой загрузки/парсинга
+ // (сеть, не-2xx, мусор) → allow-all (выбор v2, PARITY), результат сбоя
+ // тоже кэшируется, чтобы хост не дёргался повторно. Отмена ctx во время
+ // загрузки не отдельная ошибка: загрузка завершится allow-all, а основной
+ // запрос прервётся штатной ошибкой request.
+ func (c *Client) robotsAllowed(ctx context.Context, rawURL string) bool {
+ 	u, err := url.Parse(rawURL)
+ 	if err != nil {
+ 		// URL не разобрался — robots не проверить, пусть решает сам запрос.
+ 		return true
+diff --git a/parser/v2/internal/verify/runner.go b/parser/v2/internal/verify/runner.go
+index 59bfc9d..a6a8e66 100644
+--- a/parser/v2/internal/verify/runner.go
++++ b/parser/v2/internal/verify/runner.go
+@@ -103,21 +103,23 @@ type SiteStats struct {
+ 	Skipped      int
+ 	Cached       int
+ }
+ 
+ // RunSiteChecks проходит лидов в порядке входа: query = Query(name, phones),
+ // key = Key(query). Свежий кэш → результат из кэша (Cached++, сети и
+ // бюджета нет). Иначе при исчерпанном бюджете → Skipped++ (кэш НЕ пишется,
+ // сети нет). Иначе budget++, сетевая проверка (пауза DelayMS внутри
+ // fetchDDG — одна на СЕТЕВУЮ проверку) и PutSiteCheck — включая
+ // inconclusive. Enabled=false → ВСЕ лиды Skipped (сети нет, кэш не читается
+-// и не пишется). Ошибка БД прерывает обход.
++// и не пишется). Ошибка БД прерывает обход. Отмена ctx во время сетевой
++// проверки тоже прерывает обход: вердикт (включая inconclusive) НЕ пишется
++// в кэш — кэшируется только вердикт завершённой проверки, а не отмена.
+ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats, error) {
+ 	var st SiteStats
+ 	if !r.Enabled {
+ 		st.Skipped = len(leads)
+ 		return st, nil
+ 	}
+ 	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
+ 	if r.Now == nil {
+ 		r.Now = time.Now
+ 	}
+@@ -144,20 +146,26 @@ func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats,
+ 		}
+ 
+ 		// Бюджет исчерпан: skipped, кэш не пишется, сети нет (§11a).
+ 		if r.budget >= r.MaxPerRun {
+ 			st.Skipped++
+ 			continue
+ 		}
+ 		r.budget++
+ 
+ 		pageHTML, ok := fetchDDG(ctx, r.HTTP, r.Sleep, r.DelayMS, query)
++		// Отмена ctx во время сети: вердикт (включая inconclusive) НЕ
++		// пишется в кэш — ложный «сбой» не должен подавлять перепроверку
++		// на 30 дней. Обход прерывается ошибкой контекста.
++		if err := ctx.Err(); err != nil {
++			return st, err
++		}
+ 		status, foundURL := StatusInconclusive, ""
+ 		if ok {
+ 			status, foundURL = classifySite(pageHTML, r.Booking, r.Socials, r.IgnoreSite)
+ 		}
+ 		// Запись кэша: inconclusive кэшируется с тем же TTL (§11a).
+ 		if err := r.Store.PutSiteCheck(store.SiteCheck{
+ 			Key:       key,
+ 			Query:     query,
+ 			Status:    status,
+ 			URL:       foundURL,
+@@ -196,21 +204,23 @@ type SocialStats struct {
+ }
+ 
+ // RunSocials проходит лидов в порядке входа (Ф6 передаёт их
+ // отсортированными по id ASC, §11a), ссылки каждого лида — в порядке
+ // массива Socials. Каждая ссылка: свежий кэш (fresh, тот же TTL) →
+ // Cached++ (сети и бюджета нет); бюджет (ОСТАТОК после RunSiteChecks —
+ // общий счётчик Runner.budget) исчерпан → Unchecked++ БЕЗ записи в кэш
+ // (сети нет); иначе budget++, пауза DelayMS, сетевая проверка (checkLink)
+ // и PutSocialCheck — включая unchecked. Enabled=false → все ссылки
+ // Unchecked (сети нет, кэш не читается и не пишется). Ошибка БД прерывает
+-// обход.
++// обход. Отмена ctx во время сетевой проверки тоже прерывает обход: вердикт
++// (включая unchecked) НЕ пишется в кэш — кэшируется только вердикт
++// завершённой проверки, а не отмена.
+ func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadResult, SocialStats, error) {
+ 	var st SocialStats
+ 	results := make([]SocialLeadResult, len(leads))
+ 	if !r.Enabled {
+ 		st.Unchecked = totalSocialLinks(leads)
+ 		return results, st, nil
+ 	}
+ 	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
+ 	if r.Now == nil {
+ 		r.Now = time.Now
+@@ -254,20 +264,26 @@ func (r *Runner) RunSocials(ctx context.Context, leads []LeadRef) ([]SocialLeadR
+ 				st.Unchecked++
+ 				continue
+ 			}
+ 			r.budget++
+ 
+ 			// Пауза verify.delay_ms перед СЕТЕВОЙ проверкой (включая
+ 			// первую: при последовательных проверках это и есть «между»).
+ 			r.Sleep(time.Duration(r.DelayMS) * time.Millisecond)
+ 
+ 			status := checkLink(ctx, r.HTTP, raw)
++			// Отмена ctx во время сети: вердикт (включая unchecked) НЕ
++			// пишется в кэш — ложный «сбой» не должен подавлять
++			// перепроверку на 30 дней. Обход прерывается ошибкой контекста.
++			if err := ctx.Err(); err != nil {
++				return results, st, err
++			}
+ 			// Запись кэша: unchecked кэшируется с тем же TTL (R12 —
+ 			// «непроверенные» тоже результат для бюджета).
+ 			if err := r.Store.PutSocialCheck(store.SocialCheck{
+ 				Key:       key,
+ 				Status:    status,
+ 				CheckedAt: r.Now(),
+ 			}); err != nil {
+ 				return results, st, err
+ 			}
+ 			switch status {
+diff --git a/parser/v2/internal/verify/runner_test.go b/parser/v2/internal/verify/runner_test.go
+index 71f150e..d9dbd52 100644
+--- a/parser/v2/internal/verify/runner_test.go
++++ b/parser/v2/internal/verify/runner_test.go
+@@ -1,18 +1,19 @@
+ // Тесты Runner site_checks (V2-SPEC §11a, R1): порядок входа, бюджет
+ // НОВЫХ сетевых проверок, кэш (свежий — бесплатно, inconclusive — с тем же
+ // TTL), skipped при выключенном verify. Внешней сети нет: DDG —
+ // httptest.Server через RoundTripper-инъекцию; времени/пауз — инъекция.
+ package verify
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"testing"
+ 	"time"
+ 
+ 	"evanora/parser/v2/internal/store"
+ )
+ 
+ // runNow — фиксированное «сейчас» для всех тестов Runner.
+ var runNow = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+@@ -309,22 +310,22 @@ func TestRunSiteChecksDisabled(t *testing.T) {
+ 
+ // TestRunSiteChecksOrderAndPauses — оба лида без кэша при MaxPerRun=2:
+ // query лида 1 проверен раньше лида 2, пауза DelayMS на КАЖДУЮ сетевую
+ // проверку (не на кэш-хиты).
+ func TestRunSiteChecksOrderAndPauses(t *testing.T) {
+ 	s := openTestStore(t)
+ 	leads := siteLeads()
+ 
+ 	var stub *ddgStub
+ 	stub = &ddgStub{respond: func(q string) (int, string) {
+-		// Фиксированные ответы по порядку: первому запросу — found,
+-		// второму — not_found (пустая выдача).
++		// Фиксированные ответы по порядку: первому запросу — not_found
++		// (пустая выдача), второму — found.
+ 		if len(stub.queries) == 1 {
+ 			return http.StatusOK, liteNoResultsPage
+ 		}
+ 		return http.StatusOK, liteResultsPage
+ 	}}
+ 	srv := httptest.NewServer(stub.handler())
+ 	defer srv.Close()
+ 
+ 	r := newTestRunner(t, s, srv.URL, 5000, 300, 2, 30, true)
+ 	var pauses []time.Duration
+@@ -343,20 +344,118 @@ func TestRunSiteChecksOrderAndPauses(t *testing.T) {
+ 	}
+ 	if len(stub.queries) != 2 || stub.queries[0] != wantOrder[0] || stub.queries[1] != wantOrder[1] {
+ 		t.Errorf("порядок запросов = %v, ожидалось %v", stub.queries, wantOrder)
+ 	}
+ 	if r.budget != 2 {
+ 		t.Errorf("budget = %d, ожидалось 2", r.budget)
+ 	}
+ 	if len(pauses) != 2 || pauses[0] != 300*time.Millisecond || pauses[1] != 300*time.Millisecond {
+ 		t.Errorf("паузы = %v, ожидалось [300ms 300ms]", pauses)
+ 	}
++	// Статусы привязаны к лидам: query лида 1 → not_found, лида 2 → found.
++	for i, want := range []string{StatusNotFound, StatusFound} {
++		q := Query(leads[i].Name, leads[i].Phones)
++		c, found, err := s.SiteCheck(Key(q))
++		if err != nil || !found {
++			t.Fatalf("кэш лида %d: found=%v err=%v, хочу запись", leads[i].ID, found, err)
++		}
++		if c.Status != want {
++			t.Errorf("кэш лида %d (query %q) = %q, ожидалось %q", leads[i].ID, q, c.Status, want)
++		}
++	}
++}
++
++// TestRunSiteChecksCtxCancelDuringLastCheck — pin-тест I1: отмена ctx ВО
++// ВРЕМЯ последней сетевой проверки → RunSiteChecks возвращает ошибку
++// context.Canceled, вердикт отменённой проверки НЕ пишется в кэш (ложный
++// inconclusive не должен подавлять перепроверку на cache_days). Проверка
++// лида 1 завершилась до отмены — её запись в кэше есть.
++func TestRunSiteChecksCtxCancelDuringLastCheck(t *testing.T) {
++	s := openTestStore(t)
++	leads := siteLeads()
++
++	ctx, cancel := context.WithCancel(context.Background())
++	var stub *ddgStub
++	stub = &ddgStub{respond: func(string) (int, string) {
++		// Отмена ctx при второй (последней) сетевой проверке.
++		if len(stub.queries) == 2 {
++			cancel()
++		}
++		return http.StatusOK, liteResultsPage
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 0, 10, 30, true)
++	r.Sleep = func(time.Duration) {}
++
++	st, err := r.RunSiteChecks(ctx, leads)
++	if err == nil || !errors.Is(err, context.Canceled) {
++		t.Fatalf("RunSiteChecks err = %v, ожидалась context.Canceled (stats %+v)", err, st)
++	}
++	// Отменённая проверка (лид 2) НЕ кэшируется.
++	q2 := Query(leads[1].Name, leads[1].Phones)
++	if _, found, err := s.SiteCheck(Key(q2)); err != nil || found {
++		t.Errorf("кэш отменённой проверки (лид 2): found=%v err=%v, хочу отсутствующий", found, err)
++	}
++	// Завершённая до отмены проверка (лид 1) записана штатно.
++	q1 := Query(leads[0].Name, leads[0].Phones)
++	c1, found, err := s.SiteCheck(Key(q1))
++	if err != nil || !found {
++		t.Fatalf("кэш лида 1: found=%v err=%v, хочу запись", found, err)
++	}
++	if c1.Status != StatusFound {
++		t.Errorf("кэш лида 1 = %q, ожидалось %q", c1.Status, StatusFound)
++	}
++}
++
++// TestRunSocialsCtxCancelDuringLastCheck — pin-тест I1: отмена ctx ВО
++// ВРЕМЯ последней сетевой проверки socials → RunSocials возвращает ошибку
++// context.Canceled, вердикт отменённой ссылки НЕ пишется в кэш (ложный
++// unchecked не должен подавлять перепроверку на cache_days). Проверки
++// первых трёх ссылок завершились до отмены — их записи в кэше есть.
++func TestRunSocialsCtxCancelDuringLastCheck(t *testing.T) {
++	s := openTestStore(t)
++
++	ctx, cancel := context.WithCancel(context.Background())
++	stub := &socialServer{status: func(n int) int {
++		// Отмена ctx при четвёртой (последней) сетевой проверке.
++		if n == 4 {
++			cancel()
++		}
++		return http.StatusOK
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	leads := socialsTwoLeads(srv.URL)
++	r := newSocialsRunner(t, s, 5000, 0, 10, 30, true)
++	r.Sleep = func(time.Duration) {}
++
++	_, st, err := r.RunSocials(ctx, leads)
++	if err == nil || !errors.Is(err, context.Canceled) {
++		t.Fatalf("RunSocials err = %v, ожидалась context.Canceled (stats %+v)", err, st)
++	}
++	// Отменённая проверка (/site) НЕ кэшируется.
++	if _, found, err := s.SocialCheck(Key(srv.URL + "/site")); err != nil || found {
++		t.Errorf("кэш отменённой проверки /site: found=%v err=%v, хочу отсутствующий", found, err)
++	}
++	// Проверки, завершённые до отмены, записаны штатно.
++	for _, p := range []string{"/vk", "/inst", "/tg"} {
++		c, found, err := s.SocialCheck(Key(srv.URL + p))
++		if err != nil || !found {
++			t.Fatalf("кэш %q: found=%v err=%v, хочу запись", p, found, err)
++		}
++		if c.Status != StatusAlive {
++			t.Errorf("кэш %q = %q, ожидалось %q", p, c.Status, StatusAlive)
++		}
++	}
+ }
+ 
+ // socialServer — тестовый сервер социальных ссылок: считает запросы
+ // (метод+путь, в порядке прихода) и отдаёт статус по счётчику запросов.
+ // Без мьютексов: Runner проверяет ссылки последовательно.
+ type socialServer struct {
+ 	reqs   []string
+ 	status func(n int) int
+ }
+ 
+diff --git a/parser/v2/internal/verify/sitecheck_test.go b/parser/v2/internal/verify/sitecheck_test.go
+index e2e6d3a..a30aa15 100644
+--- a/parser/v2/internal/verify/sitecheck_test.go
++++ b/parser/v2/internal/verify/sitecheck_test.go
+@@ -38,21 +38,20 @@ func TestClassifySiteFound(t *testing.T) {
+ 	}
+ 	if foundURL != "https://shokolad-kzn.ru/contact" {
+ 		t.Errorf("foundURL = %q, ожидалось %q", foundURL, "https://shokolad-kzn.ru/contact")
+ 	}
+ 
+ 	// Агрегатор первым — пропускается, found всё равно берёт свой сайт.
+ 	aggregatorFirst := `<!DOCTYPE html><html><body>
+ <div class="result"><a rel="nofollow" href="https://2gis.ru/foo" class="result__a">2ГИС</a></div>
+ <div class="result"><a rel="nofollow" href="https://shokolad-kzn.ru/contact" class="result__a">Шоколад</a></div>
+ </body></html>`
+-	_ = aggregatorFirst
+ 	status, foundURL = classifySite(aggregatorFirst, nil, nil, ignore)
+ 	if status != StatusFound || foundURL != "https://shokolad-kzn.ru/contact" {
+ 		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)",
+ 			status, foundURL, StatusFound, "https://shokolad-kzn.ru/contact")
+ 	}
+ }
+ 
+ // TestClassifySiteNotFound — выдача только из списков и пустая выдача дают
+ // not_found с пустым URL.
+ func TestClassifySiteNotFound(t *testing.T) {

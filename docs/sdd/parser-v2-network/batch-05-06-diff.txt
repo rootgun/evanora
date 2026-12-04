@@ -1,0 +1,846 @@
+diff --git a/parser/v2/internal/verify/runner.go b/parser/v2/internal/verify/runner.go
+new file mode 100644
+index 0000000..f8357a5
+--- /dev/null
++++ b/parser/v2/internal/verify/runner.go
+@@ -0,0 +1,148 @@
++// Runner site_checks (V2-SPEC §11a, R1): последовательная обработка лидов —
++// query/key (verify.Query/Key), кэш store.site_checks, бюджет НОВЫХ сетевых
++// проверок (site+socials — общий счётчик Runner.budget), skipped при
++// выключенном verify. Ретраев НЕТ: сетевой сбой → inconclusive, кэшируемый
++// с тем же TTL (§11a).
++package verify
++
++import (
++	"context"
++	"net/http"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// LeadRef — общий вход раннера: RunSiteChecks использует Name/Phones,
++// RunSocials — Socials. Ф6 фильтрует и сортирует лидов до раннера (§11a).
++type LeadRef struct {
++	ID      int64
++	Name    string
++	Phones  []string
++	Socials []string
++}
++
++// Runner — раннер verify-фазы. Теперь/паузы/HTTP — инъекции для тестов
++// (NewRunner задаёт боевые дефолты: time.Now/time.Sleep/клиент с UA и
++// TimeoutMS); тесты подменяют поля напрямую.
++type Runner struct {
++	Store     *store.Store
++	UserAgent string
++	TimeoutMS int // verify.timeout_ms
++	DelayMS   int // verify.delay_ms — пауза между СЕТЕВЫМИ проверками
++	MaxPerRun int // общий бюджет НОВЫХ сетевых проверок (site+socials)
++	CacheDays int
++	Enabled   bool // verify.enabled
++
++	Booking, Socials, IgnoreSite []string
++
++	Now   func() time.Time
++	Sleep func(time.Duration)
++	HTTP  *http.Client
++
++	budget int // израсходовано новых проверок в этом прогоне
++}
++
++// NewRunner — Runner с боевыми инъекциями: Now = time.Now, Sleep =
++// time.Sleep, HTTP = клиент с UserAgent и таймаутом TimeoutMS.
++func NewRunner(store *store.Store, userAgent string, timeoutMS, delayMS, maxPerRun, cacheDays int, enabled bool, booking, socials, ignoreSite []string) *Runner {
++	return &Runner{
++		Store:      store,
++		UserAgent:  userAgent,
++		TimeoutMS:  timeoutMS,
++		DelayMS:    delayMS,
++		MaxPerRun:  maxPerRun,
++		CacheDays:  cacheDays,
++		Enabled:    enabled,
++		Booking:    booking,
++		Socials:    socials,
++		IgnoreSite: ignoreSite,
++		Now:        time.Now,
++		Sleep:      time.Sleep,
++		HTTP:       &http.Client{Timeout: time.Duration(timeoutMS) * time.Millisecond},
++	}
++}
++
++// SiteStats — итоги RunSiteChecks по прогону: результаты сетевых проверок
++// (Found/NotFound/Inconclusive), Skipped (выключен verify / бюджет
++// исчерпан) и Cached (бесплатные кэш-хиты — сети и бюджета не тратят).
++type SiteStats struct {
++	Found        int
++	NotFound     int
++	Inconclusive int
++	Skipped      int
++	Cached       int
++}
++
++// RunSiteChecks проходит лидов в порядке входа: query = Query(name, phones),
++// key = Key(query). Свежий кэш → результат из кэша (Cached++, сети и
++// бюджета нет). Иначе при исчерпанном бюджете → Skipped++ (кэш НЕ пишется,
++// сети нет). Иначе budget++, сетевая проверка (пауза DelayMS внутри
++// fetchDDG — одна на СЕТЕВУЮ проверку) и PutSiteCheck — включая
++// inconclusive. Enabled=false → ВСЕ лиды Skipped (сети нет, кэш не читается
++// и не пишется). Ошибка БД прерывает обход.
++func (r *Runner) RunSiteChecks(ctx context.Context, leads []LeadRef) (SiteStats, error) {
++	var st SiteStats
++	if !r.Enabled {
++		st.Skipped = len(leads)
++		return st, nil
++	}
++	// Guard от прямой сборки структуры без NewRunner (дефолты те же).
++	if r.Now == nil {
++		r.Now = time.Now
++	}
++	if r.Sleep == nil {
++		r.Sleep = time.Sleep
++	}
++	if r.HTTP == nil {
++		r.HTTP = &http.Client{Timeout: time.Duration(r.TimeoutMS) * time.Millisecond}
++	}
++
++	for _, lead := range leads {
++		if err := ctx.Err(); err != nil {
++			return st, err
++		}
++		query := Query(lead.Name, lead.Phones)
++		key := Key(query)
++
++		// Кэш-хит: запись свежее verify.cache_days — сети и бюджета нет.
++		if c, found, err := r.Store.SiteCheck(key); err != nil {
++			return st, err
++		} else if found && fresh(c.CheckedAt, r.Now(), r.CacheDays) {
++			st.Cached++
++			continue
++		}
++
++		// Бюджет исчерпан: skipped, кэш не пишется, сети нет (§11a).
++		if r.budget >= r.MaxPerRun {
++			st.Skipped++
++			continue
++		}
++		r.budget++
++
++		pageHTML, ok := fetchDDG(ctx, r.HTTP, r.Sleep, r.DelayMS, query)
++		status, foundURL := StatusInconclusive, ""
++		if ok {
++			status, foundURL = classifySite(pageHTML, r.Booking, r.Socials, r.IgnoreSite)
++		}
++		// Запись кэша: inconclusive кэшируется с тем же TTL (§11a).
++		if err := r.Store.PutSiteCheck(store.SiteCheck{
++			Key:       key,
++			Query:     query,
++			Status:    status,
++			URL:       foundURL,
++			CheckedAt: r.Now(),
++		}); err != nil {
++			return st, err
++		}
++		switch status {
++		case StatusFound:
++			st.Found++
++		case StatusNotFound:
++			st.NotFound++
++		default:
++			st.Inconclusive++
++		}
++	}
++	return st, nil
++}
+diff --git a/parser/v2/internal/verify/runner_test.go b/parser/v2/internal/verify/runner_test.go
+new file mode 100644
+index 0000000..4cb1ce2
+--- /dev/null
++++ b/parser/v2/internal/verify/runner_test.go
+@@ -0,0 +1,317 @@
++// Тесты Runner site_checks (V2-SPEC §11a, R1): порядок входа, бюджет
++// НОВЫХ сетевых проверок, кэш (свежий — бесплатно, inconclusive — с тем же
++// TTL), skipped при выключенном verify. Внешней сети нет: DDG —
++// httptest.Server через RoundTripper-инъекцию; времени/пауз — инъекция.
++package verify
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// runNow — фиксированное «сейчас» для всех тестов Runner.
++var runNow = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
++
++// openTestStore — временная БД по образцу store_test.go (t.TempDir()).
++func openTestStore(t *testing.T) *store.Store {
++	t.Helper()
++	s, err := store.Open(t.TempDir() + "/test.db")
++	if err != nil {
++		t.Fatalf("store.Open: %v", err)
++	}
++	t.Cleanup(func() { s.Close() })
++	return s
++}
++
++// ddgStub — тестовый DDG Lite: считает запросы, запоминает порядок q и
++// отдаёт ответ по содержимому q. Без мьютексов: Runner проверяет лидов
++// последовательно.
++type ddgStub struct {
++	queries []string
++	respond func(q string) (int, string)
++}
++
++func (d *ddgStub) handler() http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		q := r.URL.Query().Get("q")
++		d.queries = append(d.queries, q)
++		code, body := d.respond(q)
++		w.WriteHeader(code)
++		_, _ = w.Write([]byte(body))
++	})
++}
++
++// newTestRunner — Runner с дефолтами NewRunner и инъекциями теста:
++// фиксированное Now, test-транспорт на httptest-DDG, паузы — тест
++// подставляет сам (запись длительностей).
++func newTestRunner(t *testing.T, s *store.Store, srvURL string, timeoutMS, delayMS, maxPerRun, cacheDays int, enabled bool) *Runner {
++	t.Helper()
++	r := NewRunner(s, "parser-v2-test", timeoutMS, delayMS, maxPerRun, cacheDays, enabled,
++		[]string{"yclients.com"}, []string{"vk.com"}, []string{"2gis.ru"})
++	r.Now = func() time.Time { return runNow }
++	r.HTTP = &http.Client{Transport: rewriteTransport{target: mustParseURL(t, srvURL)}}
++	return r
++}
++
++// seedCache — пишет свежую запись кэша (вчера) по query лида.
++func seedCache(t *testing.T, s *store.Store, lead LeadRef, status, url string) {
++	t.Helper()
++	query := Query(lead.Name, lead.Phones)
++	err := s.PutSiteCheck(store.SiteCheck{
++		Key: Key(query), Query: query, Status: status, URL: url,
++		CheckedAt: runNow.Add(-24 * time.Hour),
++	})
++	if err != nil {
++		t.Fatalf("seedCache(%q): %v", query, err)
++	}
++}
++
++// siteLeads — пара лидов с разными query (порядок проверки наблюдаем).
++func siteLeads() []LeadRef {
++	return []LeadRef{
++		{ID: 1, Name: "Шоколад", Phones: []string{"78432911016"}},
++		{ID: 2, Name: "Кофейня", Phones: []string{"78432111111"}},
++	}
++}
++
++// TestRunSiteChecksAllCached — свежий кэш у обоих лидов → Cached=2,
++// сетевых запросов 0, бюджет не тронут, пауз нет.
++func TestRunSiteChecksAllCached(t *testing.T) {
++	s := openTestStore(t)
++	leads := siteLeads()
++	for _, l := range leads {
++		seedCache(t, s, l, StatusFound, "https://shokolad-kzn.ru")
++	}
++
++	stub := &ddgStub{respond: func(string) (int, string) {
++		t.Error("сетевой запрос при свежем кэше")
++		return http.StatusOK, liteResultsPage
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 100, 10, 30, true)
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Cached != 2 {
++		t.Errorf("Cached = %d, ожидалось 2", st.Cached)
++	}
++	if st.Found+st.NotFound+st.Inconclusive+st.Skipped != 0 {
++		t.Errorf("прочие счётчики = %+v, ожидались нули", st)
++	}
++	if len(stub.queries) != 0 {
++		t.Errorf("сетевых запросов = %d, ожидалось 0", len(stub.queries))
++	}
++	if r.budget != 0 {
++		t.Errorf("budget = %d, ожидалось 0", r.budget)
++	}
++	if len(pauses) != 0 {
++		t.Errorf("пауз = %d, ожидалось 0 (кэш-хиты бесплатны)", len(pauses))
++	}
++}
++
++// TestRunSiteChecksBudget — MaxPerRun=1, кэша нет: первый лид проверяется
++// сетью (budget=1, пауза DelayMS), второй → Skipped без кэша и сети.
++func TestRunSiteChecksBudget(t *testing.T) {
++	s := openTestStore(t)
++	leads := siteLeads()
++
++	stub := &ddgStub{respond: func(string) (int, string) {
++		return http.StatusOK, liteResultsPage
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 250, 1, 30, true)
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Found != 1 || st.Skipped != 1 {
++		t.Errorf("(Found, Skipped) = (%d, %d), ожидалось (1, 1)", st.Found, st.Skipped)
++	}
++	if st.Cached+st.NotFound+st.Inconclusive != 0 {
++		t.Errorf("прочие счётчики = %+v, ожидались нули", st)
++	}
++	if len(stub.queries) != 1 {
++		t.Fatalf("сетевых запросов = %d, ожидалось 1", len(stub.queries))
++	}
++	// Порядок входа: проверен query лида 1.
++	if want := Query(leads[0].Name, leads[0].Phones); stub.queries[0] != want {
++		t.Errorf("сервер видел q = %q, ожидалось %q", stub.queries[0], want)
++	}
++	if r.budget != 1 {
++		t.Errorf("budget = %d, ожидалось 1", r.budget)
++	}
++	if len(pauses) != 1 || pauses[0] != 250*time.Millisecond {
++		t.Errorf("паузы = %v, ожидалось [250ms] (одна на сетевую проверку)", pauses)
++	}
++	// Результат первого лида записан в кэш, второго — нет.
++	q1 := Query(leads[0].Name, leads[0].Phones)
++	c1, found, err := s.SiteCheck(Key(q1))
++	if err != nil || !found {
++		t.Fatalf("кэш лида 1: (%v, %v, %v), хочу запись", c1, found, err)
++	}
++	if c1.Status != StatusFound || c1.URL != "https://shokolad-kzn.ru/contact" {
++		t.Errorf("кэш лида 1 = (%q, %q), ожидалось (found, https://shokolad-kzn.ru/contact)", c1.Status, c1.URL)
++	}
++	if !c1.CheckedAt.Equal(runNow) {
++		t.Errorf("CheckedAt = %v, ожидалось %v (инъекция Now)", c1.CheckedAt, runNow)
++	}
++	q2 := Query(leads[1].Name, leads[1].Phones)
++	if _, found, err := s.SiteCheck(Key(q2)); err != nil || found {
++		t.Errorf("кэш лида 2: (%v, %v, %v), хочу отсутствующий", nil, found, err)
++	}
++}
++
++// TestRunSiteChecksInconclusiveCached — сетевой сбой (500) → inconclusive,
++// он же записан в кэш и при повторном прогоне читается как Cached (тот же
++// TTL), без новых запросов.
++func TestRunSiteChecksInconclusiveCached(t *testing.T) {
++	s := openTestStore(t)
++	leads := []LeadRef{{ID: 1, Name: "Шоколад", Phones: []string{"78432911016"}}}
++
++	stub := &ddgStub{respond: func(string) (int, string) {
++		return http.StatusInternalServerError, "oops"
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 50, 1, 30, true)
++	r.Sleep = func(time.Duration) {}
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Inconclusive != 1 {
++		t.Errorf("Inconclusive = %d, ожидалось 1", st.Inconclusive)
++	}
++
++	// inconclusive кэшируется: запись читается обратно.
++	query := Query(leads[0].Name, leads[0].Phones)
++	c, found, err := s.SiteCheck(Key(query))
++	if err != nil || !found {
++		t.Fatalf("кэш inconclusive: (%v, %v, %v), хочу запись", c, found, err)
++	}
++	if c.Status != StatusInconclusive || c.URL != "" {
++		t.Errorf("кэш = (%q, %q), ожидалось (inconclusive, \"\")", c.Status, c.URL)
++	}
++	if !c.CheckedAt.Equal(runNow) {
++		t.Errorf("CheckedAt = %v, ожидалось %v", c.CheckedAt, runNow)
++	}
++
++	// Повторный прогон: кэш-хит, сети нет.
++	before := len(stub.queries)
++	r2 := newTestRunner(t, s, srv.URL, 5000, 50, 10, 30, true)
++	r2.Sleep = func(time.Duration) {}
++	st2, err := r2.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks 2: %v", err)
++	}
++	if st2.Cached != 1 {
++		t.Errorf("повтор: Cached = %d, ожидалось 1", st2.Cached)
++	}
++	if len(stub.queries) != before {
++		t.Errorf("повтор: запросов стало %d, ожидалось %d", len(stub.queries), before)
++	}
++}
++
++// TestRunSiteChecksDisabled — Enabled=false: ВСЕ лиды Skipped, сети нет,
++// кэш не читается и не пишется.
++func TestRunSiteChecksDisabled(t *testing.T) {
++	s := openTestStore(t)
++	leads := siteLeads()
++	// Свежий кэш у лида 1 — всё равно не читается при Enabled=false.
++	seedCache(t, s, leads[0], StatusFound, "https://shokolad-kzn.ru")
++
++	stub := &ddgStub{respond: func(string) (int, string) {
++		t.Error("сетевой запрос при Enabled=false")
++		return http.StatusOK, liteResultsPage
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 100, 10, 30, false)
++	r.Sleep = func(time.Duration) {}
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Skipped != 2 {
++		t.Errorf("Skipped = %d, ожидалось 2", st.Skipped)
++	}
++	if st.Found+st.NotFound+st.Inconclusive+st.Cached != 0 {
++		t.Errorf("прочие счётчики = %+v, ожидались нули", st)
++	}
++	if len(stub.queries) != 0 {
++		t.Errorf("сетевых запросов = %d, ожидалось 0", len(stub.queries))
++	}
++	if r.budget != 0 {
++		t.Errorf("budget = %d, ожидалось 0", r.budget)
++	}
++	// Кэш лида 2 не записан.
++	q2 := Query(leads[1].Name, leads[1].Phones)
++	if _, found, err := s.SiteCheck(Key(q2)); err != nil || found {
++		t.Errorf("кэш лида 2 при Enabled=false: found=%v err=%v, хочу отсутствующий", found, err)
++	}
++}
++
++// TestRunSiteChecksOrderAndPauses — оба лида без кэша при MaxPerRun=2:
++// query лида 1 проверен раньше лида 2, пауза DelayMS на КАЖДУЮ сетевую
++// проверку (не на кэш-хиты).
++func TestRunSiteChecksOrderAndPauses(t *testing.T) {
++	s := openTestStore(t)
++	leads := siteLeads()
++
++	var stub *ddgStub
++	stub = &ddgStub{respond: func(q string) (int, string) {
++		// Фиксированные ответы по порядку: первому запросу — found,
++		// второму — not_found (пустая выдача).
++		if len(stub.queries) == 1 {
++			return http.StatusOK, liteNoResultsPage
++		}
++		return http.StatusOK, liteResultsPage
++	}}
++	srv := httptest.NewServer(stub.handler())
++	defer srv.Close()
++
++	r := newTestRunner(t, s, srv.URL, 5000, 300, 2, 30, true)
++	var pauses []time.Duration
++	r.Sleep = func(d time.Duration) { pauses = append(pauses, d) }
++
++	st, err := r.RunSiteChecks(context.Background(), leads)
++	if err != nil {
++		t.Fatalf("RunSiteChecks: %v", err)
++	}
++	if st.Found != 1 || st.NotFound != 1 {
++		t.Errorf("(Found, NotFound) = (%d, %d), ожидалось (1, 1)", st.Found, st.NotFound)
++	}
++	wantOrder := []string{
++		Query(leads[0].Name, leads[0].Phones),
++		Query(leads[1].Name, leads[1].Phones),
++	}
++	if len(stub.queries) != 2 || stub.queries[0] != wantOrder[0] || stub.queries[1] != wantOrder[1] {
++		t.Errorf("порядок запросов = %v, ожидалось %v", stub.queries, wantOrder)
++	}
++	if r.budget != 2 {
++		t.Errorf("budget = %d, ожидалось 2", r.budget)
++	}
++	if len(pauses) != 2 || pauses[0] != 300*time.Millisecond || pauses[1] != 300*time.Millisecond {
++		t.Errorf("паузы = %v, ожидалось [300ms 300ms]", pauses)
++	}
++}
+diff --git a/parser/v2/internal/verify/sitecheck.go b/parser/v2/internal/verify/sitecheck.go
+new file mode 100644
+index 0000000..5f3e04e
+--- /dev/null
++++ b/parser/v2/internal/verify/sitecheck.go
+@@ -0,0 +1,107 @@
++// site_checks (V2-SPEC §11a): классификация выдачи DDG Lite, одиночная
++// сетевая проверка (БЕЗ ретраев — сбой даёт inconclusive) и свежесть кэша.
++// Сетевые примитивы — только это: кэш-логика и бюджет — Runner (Task 6).
++package verify
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"net/url"
++	"strings"
++	"time"
++
++	"evanora/parser/v2/internal/normalize"
++	"evanora/parser/v2/internal/sources/dom"
++)
++
++// Константы статусов site_checks (колонка site_checks.status).
++const (
++	StatusFound        = "found"
++	StatusNotFound     = "not_found"
++	StatusInconclusive = "inconclusive"
++)
++
++// ddgLiteURL — фиксированный адрес выдачи DDG Lite (ruling диспетчера:
++// хардкод в коде; в тестах запрос уходит на httptest.Server инъекцией
++// транспорта). Query дописывается как url.QueryEscape(q).
++const ddgLiteURL = "https://lite.duckduckgo.com/lite/?q="
++
++// inconclusiveMarkers — маркеры анти-бота в HTML выдачи (ПРЕДПОЛОЖЕНИЕ
++// §11a — PARITY): подстрока в нижнем регистре → статус inconclusive.
++var inconclusiveMarkers = []string{"anomaly", "captcha", "challenge"}
++
++// classifySite — ЧИСТАЯ функция: HTML выдачи DDG Lite + списки доменов
++// (booking/socials/ignore_site) → (статус, найденный URL).
++//
++//	found — первый URL в порядке выдачи, чей хост вне всех списков (URL
++//	       сохраняется как есть);
++//	not_found — выдача пуста ИЛИ все хосты из списков;
++//	inconclusive — маркеры анти-бота в HTML (strings.Contains по нижнему
++//	       регистру) — проверяется ПЕРВЫМ, даже при наличии ссылок.
++func classifySite(pageHTML string, booking, socials, ignoreSite []string) (status, foundURL string) {
++	lower := strings.ToLower(pageHTML)
++	for _, marker := range inconclusiveMarkers {
++		if strings.Contains(lower, marker) {
++			return StatusInconclusive, ""
++		}
++	}
++
++	root, err := dom.Parse(pageHTML)
++	if err != nil {
++		// html.Parse чинит мусор сам; ошибка возможна только от ридера,
++		// которого здесь нет. Guard ради статуса not_found.
++		return StatusNotFound, ""
++	}
++	for _, a := range dom.Elements(root, "a") {
++		href := dom.Attr(a, "href")
++		host := normalize.HostOf(href)
++		if host == "" {
++			continue
++		}
++		if normalize.LinkKind(host, booking, socials, ignoreSite) == normalize.KindOwn {
++			return StatusFound, href
++		}
++	}
++	return StatusNotFound, ""
++}
++
++// fetchDDG — ОДИН запрос к DDG Lite без ретраев: пауза delayMS (через
++// инъекцию sleep) → GET ddgLiteURL+QueryEscape(query). UA/timeout заданы в
++// client (его строит Runner). 2xx → (HTML, true); сетевой сбой/не-2xx →
++// ("", false): inconclusive любой ценой (§11a — ретраев нет, в errors не
++// пишется).
++func fetchDDG(ctx context.Context, client *http.Client, sleep func(time.Duration), delayMS int, query string) (pageHTML string, ok bool) {
++	// Пауза verify.delay_ms перед СЕТЕВОЙ проверкой (включая первую:
++	// при последовательных проверках это и есть «между проверками»).
++	sleep(time.Duration(delayMS) * time.Millisecond)
++
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ddgLiteURL+url.QueryEscape(query), nil)
++	if err != nil {
++		return "", false
++	}
++	resp, err := client.Do(req)
++	if err != nil {
++		return "", false
++	}
++	defer resp.Body.Close()
++
++	body, err := io.ReadAll(resp.Body)
++	if err != nil {
++		return "", false
++	}
++	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
++		return "", false
++	}
++	return string(body), true
++}
++
++// fresh — запись кэша свежее cacheDays: checkedAt + cacheDays·24ч ≥ now →
++// кэш-хит. cacheDays <= 0 → всегда несвежий (выбор v2, PARITY: v1 без
++// configure кэш не использовал).
++func fresh(checkedAt, now time.Time, cacheDays int) bool {
++	if cacheDays <= 0 {
++		return false
++	}
++	return !checkedAt.Add(time.Duration(cacheDays) * 24 * time.Hour).Before(now)
++}
+diff --git a/parser/v2/internal/verify/sitecheck_test.go b/parser/v2/internal/verify/sitecheck_test.go
+new file mode 100644
+index 0000000..648c754
+--- /dev/null
++++ b/parser/v2/internal/verify/sitecheck_test.go
+@@ -0,0 +1,230 @@
++// Тесты site_checks (V2-SPEC §11a): классификация выдачи DDG Lite,
++// одиночная сетевая проверка (без ретраев) и свежесть кэша. Внешней сети
++// нет: реальные запросы к lite.duckduckgo.com направляются на
++// httptest.Server через RoundTripper-инъекцию (ruling диспетчера).
++package verify
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"testing"
++	"time"
++)
++
++// liteResultsPage — мини-выдача DDG Lite: свой сайт + агрегатор (2gis).
++const liteResultsPage = `<!DOCTYPE html><html><body>
++<div class="result"><a rel="nofollow" href="https://shokolad-kzn.ru/contact" class="result__a">Шоколад — контакты</a></div>
++<div class="result"><a rel="nofollow" href="https://2gis.ru/foo" class="result__a">2ГИС</a></div>
++</body></html>`
++
++// liteListsOnlyPage — выдача только из списков (агрегатор).
++const liteListsOnlyPage = `<!DOCTYPE html><html><body>
++<div class="result"><a rel="nofollow" href="https://2gis.ru/foo" class="result__a">2ГИС</a></div>
++</body></html>`
++
++// liteNoResultsPage — пустая выдача: ссылок нет.
++const liteNoResultsPage = `<!DOCTYPE html><html><body><p>По запросу ничего не найдено</p></body></html>`
++
++// TestClassifySiteFound — первый URL с хостом вне booking/socials/ignore_site
++// даёт (found, URL); хосты из списков пропускаются, порядок выдачи respected.
++func TestClassifySiteFound(t *testing.T) {
++	ignore := []string{"2gis.ru"}
++	status, foundURL := classifySite(liteResultsPage, nil, nil, ignore)
++	if status != StatusFound {
++		t.Errorf("status = %q, ожидалось %q", status, StatusFound)
++	}
++	if foundURL != "https://shokolad-kzn.ru/contact" {
++		t.Errorf("foundURL = %q, ожидалось %q", foundURL, "https://shokolad-kzn.ru/contact")
++	}
++
++	// Агрегатор первым — пропускается, found всё равно берёт свой сайт.
++	aggregatorFirst := `<!DOCTYPE html><html><body>
++<div class="result"><a rel="nofollow" href="https://2gis.ru/foo" class="result__a">2ГИС</a></div>
++<div class="result"><a rel="nofollow" href="https://shokolad-kzn.ru/contact" class="result__a">Шоколад</a></div>
++</body></html>`
++	_ = aggregatorFirst
++	status, foundURL = classifySite(aggregatorFirst, nil, nil, ignore)
++	if status != StatusFound || foundURL != "https://shokolad-kzn.ru/contact" {
++		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)",
++			status, foundURL, StatusFound, "https://shokolad-kzn.ru/contact")
++	}
++}
++
++// TestClassifySiteNotFound — выдача только из списков и пустая выдача дают
++// not_found с пустым URL.
++func TestClassifySiteNotFound(t *testing.T) {
++	ignore := []string{"2gis.ru"}
++
++	status, foundURL := classifySite(liteListsOnlyPage, nil, nil, ignore)
++	if status != StatusNotFound || foundURL != "" {
++		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)", status, foundURL, StatusNotFound, "")
++	}
++
++	// Пустая выдача (строка без ссылок).
++	status, foundURL = classifySite(liteNoResultsPage, nil, nil, ignore)
++	if status != StatusNotFound || foundURL != "" {
++		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)", status, foundURL, StatusNotFound, "")
++	}
++
++	// Совсем пустой HTML.
++	status, foundURL = classifySite("", nil, nil, ignore)
++	if status != StatusNotFound || foundURL != "" {
++		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)", status, foundURL, StatusNotFound, "")
++	}
++
++	// Все хосты из списков: booking + socials + ignore — свой сайта нет.
++	page := `<!DOCTYPE html><html><body>
++<a href="https://n137718.yclients.com/booking">booking</a>
++<a href="https://vk.com/shokolad">vk</a>
++<a href="https://zoon.ru/x">zoon</a>
++</body></html>`
++	status, foundURL = classifySite(page,
++		[]string{"yclients.com"}, []string{"vk.com"}, []string{"zoon.ru"})
++	if status != StatusNotFound || foundURL != "" {
++		t.Errorf("(status, foundURL) = (%q, %q), ожидалось (%q, %q)", status, foundURL, StatusNotFound, "")
++	}
++}
++
++// TestClassifySiteInconclusive — маркеры анти-бота («anomaly», «captcha»,
++// «challenge», любой регистр) дают inconclusive даже при наличии ссылок.
++func TestClassifySiteInconclusive(t *testing.T) {
++	ignore := []string{"2gis.ru"}
++	cases := []string{
++		"Anomaly detected",
++		"Please solve the CAPTCHA",
++		"browser CHALLENGE required",
++	}
++	for _, marker := range cases {
++		page := `<!DOCTYPE html><html><body><p>` + marker + `</p>` +
++			`<a href="https://shokolad-kzn.ru/contact">Шоколад</a></body></html>`
++		status, foundURL := classifySite(page, nil, nil, ignore)
++		if status != StatusInconclusive || foundURL != "" {
++			t.Errorf("classifySite(%q) = (%q, %q), ожидалось (%q, %q)",
++				marker, status, foundURL, StatusInconclusive, "")
++		}
++	}
++}
++
++// TestFetchDDGSuccess — один GET на lite.duckduckgo.com/lite/?q=… (запрос
++// уходит на тест-сервер через инъекцию транспорта): 2xx → (HTML, true),
++// query кодирован и сервер видит исходную строку, пауза delayMS записана
++// sleep-инъекцией.
++func TestFetchDDGSuccess(t *testing.T) {
++	var gotQ []string
++	var gotPath string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		gotQ = append(gotQ, r.URL.Query().Get("q"))
++		gotPath = r.URL.Path
++		w.WriteHeader(http.StatusOK)
++		_, _ = w.Write([]byte(liteResultsPage))
++	}))
++	defer srv.Close()
++
++	client := &http.Client{Transport: rewriteTransport{target: mustParseURL(t, srv.URL)}}
++	var pauses []time.Duration
++	sleep := func(d time.Duration) { pauses = append(pauses, d) }
++
++	query := "Шоколад +7 843 291-10-16"
++	pageHTML, ok := fetchDDG(context.Background(), client, sleep, 150, query)
++	if !ok {
++		t.Fatalf("fetchDDG = ok=false, ожидалось true")
++	}
++	if !strings.Contains(pageHTML, "shokolad-kzn.ru") {
++		t.Errorf("pageHTML без результата выдачи: %q", pageHTML)
++	}
++	if gotPath != "/lite/" {
++		t.Errorf("путь запроса = %q, ожидалось %q", gotPath, "/lite/")
++	}
++	if len(gotQ) != 1 || gotQ[0] != query {
++		t.Errorf("сервер видел q = %v, ожидалось [%q] (исходная строка)", gotQ, query)
++	}
++	if len(pauses) != 1 || pauses[0] != 150*time.Millisecond {
++		t.Errorf("паузы = %v, ожидалось [150ms]", pauses)
++	}
++}
++
++// TestFetchDDGServerError — не-2xx → ("", false): inconclusive любой ценой,
++// ретраев нет (§11a).
++func TestFetchDDGServerError(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.WriteHeader(http.StatusInternalServerError)
++	}))
++	defer srv.Close()
++
++	client := &http.Client{Transport: rewriteTransport{target: mustParseURL(t, srv.URL)}}
++	var pauses []time.Duration
++	pageHTML, ok := fetchDDG(context.Background(), client,
++		func(d time.Duration) { pauses = append(pauses, d) }, 10, "query")
++	if ok || pageHTML != "" {
++		t.Errorf("fetchDDG = (%q, %v), ожидалось (\"\", false)", pageHTML, ok)
++	}
++	if len(pauses) != 1 {
++		t.Errorf("пауз перед запросом = %d, ожидалось 1", len(pauses))
++	}
++}
++
++// TestFetchDDGConnectionFailure — сбой соединения (сервер закрыт) →
++// ("", false), без паники и ретраев.
++func TestFetchDDGConnectionFailure(t *testing.T) {
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
++	closedURL := srv.URL
++	srv.Close()
++
++	client := &http.Client{Transport: rewriteTransport{target: mustParseURL(t, closedURL)}}
++	pageHTML, ok := fetchDDG(context.Background(), client,
++		func(time.Duration) {}, 0, "query")
++	if ok || pageHTML != "" {
++		t.Errorf("fetchDDG = (%q, %v), ожидалось (\"\", false)", pageHTML, ok)
++	}
++}
++
++// TestFresh — свежесть кэша: checkedAt + cacheDays·24ч ≥ now → кэш-хит;
++// cacheDays=0 → всегда несвежий (выбор v2, PARITY).
++func TestFresh(t *testing.T) {
++	checked := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
++	day := 24 * time.Hour
++	cases := []struct {
++		name      string
++		nowOffset time.Duration
++		cacheDays int
++		want      bool
++	}{
++		{"29 дней при cacheDays=30 — свежий", 29 * day, 30, true},
++		{"31 день при cacheDays=30 — несвежий", 31 * day, 30, false},
++		{"граница: ровно 30 дней — свежий (≥)", 30 * day, 30, true},
++		{"cacheDays=0 — всегда несвежий", 0, 0, false},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			now := checked.Add(c.nowOffset)
++			if got := fresh(checked, now, c.cacheDays); got != c.want {
++				t.Errorf("fresh(checked, now, %d) = %v, ожидалось %v", c.cacheDays, got, c.want)
++			}
++		})
++	}
++}
++
++// rewriteTransport — тестовая инъекция (ruling диспетчера): перед
++// RoundTrip переписывает req.URL.Scheme/Host на тест-сервер, оставляя
++// Path/Query. Реальная сеть не используется.
++type rewriteTransport struct{ target *url.URL }
++
++func (tr rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	r := req.Clone(req.Context())
++	r.URL.Scheme = tr.target.Scheme
++	r.URL.Host = tr.target.Host
++	return http.DefaultTransport.RoundTrip(r)
++}
++
++// mustParseURL — разбор URL тест-сервера; ошибка ломает тест.
++func mustParseURL(t *testing.T, raw string) *url.URL {
++	t.Helper()
++	u, err := url.Parse(raw)
++	if err != nil {
++		t.Fatalf("url.Parse(%q): %v", raw, err)
++	}
++	return u
++}
+diff --git a/parser/v2/internal/verify/verify.go b/parser/v2/internal/verify/verify.go
+index 0b41996..055da59 100644
+--- a/parser/v2/internal/verify/verify.go
++++ b/parser/v2/internal/verify/verify.go
+@@ -1,13 +1,13 @@
+ // Package verify — verify-фаза v2 (V2-SPEC §11a): построители query/key для
+-// site_checks. Пакет чистый: сети (DDG Lite, живость socials — Ф4) здесь нет,
+-// как и записи кэша (это store).
++// site_checks (verify.go), сетевые примитивы DDG Lite и Runner с кэшем/
++// бюджетом (sitecheck.go, runner.go — Ф4). Записи кэша — store.
+ //
+ // Правила §11a/R1:
+ //
+ //	query = "{name} {+7 XXX XXX-XX-XX}" — телефон sortedPhones[0] лида;
+ //	без телефона query = "{name}";
+ //	key   = hex(sha256(query)[:16]) — 32 hex-символа.
+ package verify
+ 
+ import (
+ 	"crypto/sha256"

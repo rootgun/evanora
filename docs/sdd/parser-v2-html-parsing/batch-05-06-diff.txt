@@ -1,0 +1,517 @@
+diff --git a/parser/v2/internal/sources/twogis/detail.go b/parser/v2/internal/sources/twogis/detail.go
+new file mode 100644
+index 0000000..2fffa02
+--- /dev/null
++++ b/parser/v2/internal/sources/twogis/detail.go
+@@ -0,0 +1,96 @@
++// Файл detail.go — разбор карточки организации 2ГИС (Ф3, Task 6).
++// Регэксп координат — ФАКТ бинарника v1 (RECON §4), дословно;
++// Rating/Reviews/Address/URLs/Phones идут через пакет cardjson — общие
++// регэкспы карточек, привязка их к 2ГИС — ПРЕДПОЛОЖЕНИЕ RECON §4. Захваты
++// сырые: JSON-эскейпы не разворачиваются (тот же выбор, что в cardjson).
++// Функции чистые: I/O нет, сеть (fetch) — Ф4.
++//
++// У 2ГИС капча-строк нет (RECON §4): ErrBlocked здесь НЕ возвращается
++// никогда (502 — уровень fetch, Ф4). Rubrics 2ГИС НЕ извлекаются:
++// parseRubrics v1 не реконструирован (RECON §14), поле не заводится —
++// фиксация в PARITY на этапе Task 11. Строка-маркер "contact_groups" —
++// ФАКТ v1, к извлечению не используется.
++
++package twogis
++
++import (
++	"regexp"
++	"strconv"
++	"time"
++
++	"evanora/parser/v2/internal/sources/cardjson"
++)
++
++// pointRe — координаты карточки: ФАКТ v1 (RECON §4), дословно.
++var pointRe = regexp.MustCompile(`(?s)"point"\s*:\s*\{\s*"lat"\s*:\s*([0-9.]+)\s*,\s*"lon"\s*:\s*([0-9.]+)`)
++
++// Регэкспы телефона внутри объекта блока phones (RECON §4).
++var (
++	// phoneTypeRe — объект с типом «phone».
++	phoneTypeRe = regexp.MustCompile(`"type"\s*:\s*"phone"`)
++	// phoneTextRe — захват значения «text» объекта.
++	phoneTextRe = regexp.MustCompile(`"text"\s*:\s*"([^"]+)"`)
++)
++
++// Detail — поля карточки организации 2ГИС (RECON §4).
++type Detail struct {
++	Lat, Lon float64 // регэксп point: "lat", "lon"; нет → 0,0
++	Rating   float64 // cardjson.ReviewsBlock (ПРЕДПОЛОЖЕНИЕ RECON §4)
++	Reviews  int
++	Address  string // cardjson.Address (ПРЕДПОЛОЖЕНИЕ RECON §4)
++	// Phones — сырые строки телефонов: объект блока phones с
++	// "type":"phone" → захват "text"; объекты без type:"phone"
++	// (например fax) игнорируются. Нормализация телефонов — конвейер (Ф6).
++	Phones []string
++	// URLs — массив urls карточки (cardjson.URLList).
++	URLs []string
++	// LastReviewAt — дата последнего отзыва: в Ф3 всегда nil (бриф §Task 6).
++	LastReviewAt *time.Time
++	// BranchCount — число филиалов: в Ф3 всегда nil, branch определяется
++	// ТОЛЬКО в списке по «N филиал» (ParseList, бриф §Task 5).
++	BranchCount *int
++}
++
++// ParseDetail разбирает страницу карточки организации (RECON §4).
++// Встроенного JSON нет → нулевой Detail и nil error (мусорный HTML ошибкой
++// не считается).
++func ParseDetail(pageHTML string) (Detail, error) {
++	var d Detail
++	if m := pointRe.FindStringSubmatch(pageHTML); m != nil {
++		lat, errLat := strconv.ParseFloat(m[1], 64)
++		lon, errLon := strconv.ParseFloat(m[2], 64)
++		if errLat == nil && errLon == nil {
++			d.Lat, d.Lon = lat, lon
++		}
++	}
++	if rating, reviews, ok := cardjson.ReviewsBlock(pageHTML); ok {
++		d.Rating, d.Reviews = rating, reviews
++	}
++	d.Address = cardjson.Address(pageHTML)
++	d.Phones = phonesOf(pageHTML)
++	d.URLs = cardjson.URLList(pageHTML)
++	// LastReviewAt/BranchCount в Ф3 не заполняются — всегда nil
++	// (см. doc-комментарий полей).
++	return d, nil
++}
++
++// phonesOf — телефоны из встроенного JSON: cardjson.PhonesBlock →
++// cardjson.PhoneObjects; в каждом объекте, содержащем "type":"phone",
++// берётся захват "text". Объекты без type:"phone" (например fax)
++// игнорируются (RECON §4). Телефонов нет → nil.
++func phonesOf(pageHTML string) []string {
++	block, ok := cardjson.PhonesBlock(pageHTML)
++	if !ok {
++		return nil
++	}
++	var phones []string
++	for _, obj := range cardjson.PhoneObjects(block) {
++		if !phoneTypeRe.MatchString(obj) {
++			continue
++		}
++		if m := phoneTextRe.FindStringSubmatch(obj); m != nil {
++			phones = append(phones, m[1])
++		}
++	}
++	return phones
++}
+diff --git a/parser/v2/internal/sources/twogis/parse.go b/parser/v2/internal/sources/twogis/parse.go
+new file mode 100644
+index 0000000..71e5d64
+--- /dev/null
++++ b/parser/v2/internal/sources/twogis/parse.go
+@@ -0,0 +1,152 @@
++// Файл parse.go — разбор страницы списка 2ГИС (Ф3, Task 5).
++// Регэкспы — ФАКТ бинарника v1 (RECON §4), взяты дословно; список v1
++// реконструирован частично — алгоритм ниже есть зафиксированный выбор v2.
++// Функции чистые: I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
++//
++// У 2ГИС капча-строк нет (RECON §4): ErrBlocked здесь НЕ возвращается
++// никогда (502 — уровень fetch, Ф4). Rubrics 2ГИС НЕ извлекаются:
++// parseRubrics v1 не реконструирован (RECON §14), поле не заводится —
++// фиксация в PARITY на этапе Task 11.
++
++package twogis
++
++import (
++	"regexp"
++	"strconv"
++	"strings"
++	"unicode"
++	"unicode/utf8"
++
++	"evanora/parser/v2/internal/normalize"
++	"evanora/parser/v2/internal/sources/dom"
++	"golang.org/x/net/html"
++)
++
++// nameMaxRunes — лимит длины имени ссылки: правило v1 — скип пустых
++// и >160 символов (RECON §4).
++const nameMaxRunes = 160
++
++// Регэкспы списка — ФАКТ v1 (RECON §4), дословно.
++var (
++	// firmIDRe — захват source_id из href; нет захвата → ссылка
++	// пропускается (пагинация и навигация отфильтровываются здесь).
++	firmIDRe = regexp.MustCompile(`/firm/(\d+)`)
++	// ratingRe — текст рейтинга: цифра 0–5, опционально [.,]цифра.
++	ratingRe = regexp.MustCompile(`^[0-5](?:[.,]\d)?$`)
++	// reviewsRe — число отзывов/оценок: цифры (допускаются пробелы
++	// и NBSP внутри) перед «оценк…/отзыв…».
++	reviewsRe = regexp.MustCompile(`^(\d[\d\s\x{00a0}]*)\s*(?:оценк|отзыв)`)
++	// branchRe — «N филиал…»: узловая форма v2 (якорь на начало
++	// текстового узла); исходная форма v1 `\s+\d+\s+филиал.*$` была
++	// для вырезания из середины полной строки — ПРЕДПОЛОЖЕНИЕ RECON §4.
++	branchRe = regexp.MustCompile(`^\d+\s+филиал.*$`)
++	// branchNumRe — ведущие цифры совпадения branchRe → число филиалов.
++	branchNumRe = regexp.MustCompile(`^\d+`)
++)
++
++// ListItem — строка списка организаций 2ГИС (RECON §4).
++type ListItem struct {
++	SourceID string // захват /firm/(\d+) из href
++	Name     string // чистка normalize.Clean
++	Rating   float64
++	Reviews  int
++	// BranchCount — число филиалов из текста ссылки «N филиал…»;
++	// текста нет → nil. В карточке (ParseDetail) поле не определяется.
++	BranchCount *int
++}
++
++// ParseList разбирает страницу списка 2ГИС (RECON §4). Кандидаты — ссылки
++// a с непустым href, содержащим /search/ или начинающимся с
++// /{citySlug}/firm/; без захвата firm-id ссылка пропускается (пагинация и
++// навигация). Мусорный HTML html.Parse чинит сам — ошибкой не считается:
++// ссылок нет → пустой список и nil error.
++func ParseList(pageHTML, citySlug string) ([]ListItem, error) {
++	root, err := dom.Parse(pageHTML)
++	if err != nil {
++		return nil, err
++	}
++	links := dom.Elements(root, "a")
++	items := make([]ListItem, 0, len(links))
++	for _, a := range links {
++		href := dom.Attr(a, "href")
++		if href == "" {
++			continue
++		}
++		// Кандидаты v1: href содержит /search/ ИЛИ начинается с
++		// /{citySlug}/firm/ (обе строки — ФАКТ v1, RECON §4).
++		if !strings.Contains(href, "/search/") &&
++			!strings.HasPrefix(href, "/"+citySlug+"/firm/") {
++			continue
++		}
++		m := firmIDRe.FindStringSubmatch(href)
++		if m == nil {
++			continue // firm-id нет: пагинация и навигация
++		}
++		it, ok := linkItem(a, m[1])
++		if !ok {
++			continue // имя пустое или >160 рун (правило v1)
++		}
++		items = append(items, it)
++	}
++	return items, nil
++}
++
++// linkItem собирает ListItem из текстовых потомков ссылки (каждый
++// TrimSpace): первый, матчащий ratingRe → Rating (запятая → точка);
++// первый, матчащий reviewsRe → Reviews (пробелы/NBSP из цифр убираются);
++// первый, матчащий branchRe → BranchCount. Остальные тексты — имя
++// (normalize.Clean). Имя пустое или >160 рун → ok=false (правило v1).
++func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
++	var (
++		nameParts                        []string
++		ratingSet, reviewsSet, branchSet bool
++	)
++	for _, tn := range dom.FindAll(a, isTextNode) {
++		t := strings.TrimSpace(tn.Data)
++		if t == "" {
++			continue
++		}
++		switch {
++		case !ratingSet && ratingRe.MatchString(t):
++			// Совпадение с ratingRe гарантирует ParseFloat.
++			if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
++				it.Rating, ratingSet = r, true
++				continue
++			}
++		case !reviewsSet && reviewsRe.MatchString(t):
++			if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
++				it.Reviews, reviewsSet = v, true
++				continue
++			}
++		case !branchSet && branchRe.MatchString(t):
++			if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
++				it.BranchCount, branchSet = &n, true
++				continue
++			}
++		}
++		nameParts = append(nameParts, t)
++	}
++	it.SourceID = sourceID
++	it.Name = normalize.Clean(strings.Join(nameParts, " "))
++	if it.Name == "" || utf8.RuneCountInString(it.Name) > nameMaxRunes {
++		return ListItem{}, false
++	}
++	return it, true
++}
++
++// isTextNode — предикат: текстовый узел (потомки ссылки).
++func isTextNode(n *html.Node) bool {
++	return n.Type == html.TextNode
++}
++
++// stripSpaceDigits убирает пробельные символы (включая NBSP) из захвата
++// числа отзывов: регэксп v1 допускает \d, \s и \u00a0 внутри цифр
++// (RECON §4).
++func stripSpaceDigits(s string) string {
++	return strings.Map(func(r rune) rune {
++		if unicode.IsSpace(r) {
++			return -1
++		}
++		return r
++	}, s)
++}
+diff --git a/parser/v2/internal/sources/twogis/parse_test.go b/parser/v2/internal/sources/twogis/parse_test.go
+new file mode 100644
+index 0000000..b90bf15
+--- /dev/null
++++ b/parser/v2/internal/sources/twogis/parse_test.go
+@@ -0,0 +1,180 @@
++package twogis
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++// Тестовые значения — бриф Ф3 Tasks 5+6: фикстуры синтетические, в testdata,
++// без сети и эталонных файлов v1.
++
++// readFixture читает HTML-фикстуру из testdata.
++func readFixture(t *testing.T, name string) string {
++	t.Helper()
++	b, err := os.ReadFile(filepath.Join("testdata", name))
++	if err != nil {
++		t.Fatalf("фикстура %s не читается: %v", name, err)
++	}
++	return string(b)
++}
++
++// TestParseList — полный разбор списка (бриф §Task 5): две firm-ссылки,
++// пагинационная ссылка /search/.../page/2 пропускается (firm-id нет); все
++// поля items[0] и items[1] сверяются с ожиданиями брифа дословно.
++func TestParseList(t *testing.T) {
++	items, err := ParseList(readFixture(t, "list.html"), "kazan")
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 2 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (пагинация отфильтровывается)", len(items))
++	}
++
++	it := items[0]
++	if it.SourceID != "70000001012345678" {
++		t.Errorf("items[0].SourceID = %q, ожидается %q", it.SourceID, "70000001012345678")
++	}
++	if it.Name != "Шоколад" {
++		t.Errorf("items[0].Name = %q, ожидается %q", it.Name, "Шоколад")
++	}
++	if it.Rating != 4.8 {
++		t.Errorf("items[0].Rating = %v, ожидается 4.8 (запятая → точка)", it.Rating)
++	}
++	if it.Reviews != 59 {
++		t.Errorf("items[0].Reviews = %d, ожидается 59", it.Reviews)
++	}
++	if it.BranchCount != nil {
++		t.Errorf("items[0].BranchCount = %d, ожидается nil (текста «филиал» нет)", *it.BranchCount)
++	}
++
++	it = items[1]
++	if it.SourceID != "70000001012345679" {
++		t.Errorf("items[1].SourceID = %q, ожидается %q", it.SourceID, "70000001012345679")
++	}
++	if it.Name != "Аймеди" {
++		t.Errorf("items[1].Name = %q, ожидается %q", it.Name, "Аймеди")
++	}
++	if it.Rating != 0 || it.Reviews != 0 {
++		t.Errorf("items[1].Rating/Reviews = %v/%d, ожидается 0/0", it.Rating, it.Reviews)
++	}
++	if it.BranchCount == nil || *it.BranchCount != 2 {
++		t.Errorf("items[1].BranchCount = %v, ожидается 2 («2 филиала»)", it.BranchCount)
++	}
++}
++
++// TestParseListEmpty — пустая страница: 0 items, nil error (ErrBlocked
++// twogis не возвращает никогда — капча-строк у 2ГИС нет, бриф §Task 5).
++func TestParseListEmpty(t *testing.T) {
++	items, err := ParseList("", "kazan")
++	if err != nil {
++		t.Errorf("ParseList(\"\"): err = %v, ожидается nil", err)
++	}
++	if len(items) != 0 {
++		t.Errorf("ParseList(\"\"): len(items) = %d, ожидается 0", len(items))
++	}
++}
++
++// TestParseListSkips — ссылки с пустым текстом и именем >160 рун пропускаются
++// (правило v1: скип пустых и >160; кейсы 4–5 брифа, инлайн-строки).
++func TestParseListSkips(t *testing.T) {
++	page := `<html><body>
++<a href="/kazan/firm/70000001012345680"><span></span></a>
++<a href="/kazan/firm/70000001012345681"><span>` + strings.Repeat("Ж", 161) + `</span></a>
++</body></html>`
++	items, err := ParseList(page, "kazan")
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 0 {
++		t.Errorf("ParseList: len(items) = %d, ожидается 0 (пустой текст и имя >160 рун)", len(items))
++	}
++}
++
++// TestParseListFormats — форматные варианты текста ссылки (регэкспы v1
++// дословно, RECON §4): число отзывов с NBSP внутри цифр; рейтинг без дробной
++// части; имя из остатка текстовых узлов.
++func TestParseListFormats(t *testing.T) {
++	page := `<html><body>
++<a href="/kazan/firm/70000001012345682"><span>Ателье</span><span>5</span><span>1` + "\u00a0" + `592 отзыва</span></a>
++</body></html>`
++	items, err := ParseList(page, "kazan")
++	if err != nil {
++		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
++	}
++	if len(items) != 1 {
++		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
++	}
++	if items[0].Rating != 5 {
++		t.Errorf("Rating = %v, ожидается 5", items[0].Rating)
++	}
++	if items[0].Reviews != 1592 {
++		t.Errorf("Reviews = %d, ожидается 1592 (NBSP внутри цифр убирается)", items[0].Reviews)
++	}
++	if items[0].Name != "Ателье" {
++		t.Errorf("Name = %q, ожидается %q", items[0].Name, "Ателье")
++	}
++}
++
++// TestParseDetail — полный разбор карточки (бриф §Task 6): координаты из
++// point-регэкспа v1, Rating/Reviews/Address/URLs — cardjson (привязка к
++// 2ГИС — ПРЕДПОЛОЖЕНИЕ RECON §4); телефоны — только объекты с
++// type:"phone" (fax-объект игнорируется, contact_groups не используется);
++// LastReviewAt/BranchCount в Ф3 всегда nil.
++func TestParseDetail(t *testing.T) {
++	d, err := ParseDetail(readFixture(t, "detail.html"))
++	if err != nil {
++		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
++	}
++	if d.Lat != 55.7965 || d.Lon != 49.1082 {
++		t.Errorf("Lat/Lon = %v/%v, ожидается 55.7965/49.1082", d.Lat, d.Lon)
++	}
++	if d.Rating != 4.8 {
++		t.Errorf("Rating = %v, ожидается 4.8", d.Rating)
++	}
++	if d.Reviews != 59 {
++		t.Errorf("Reviews = %d, ожидается 59", d.Reviews)
++	}
++	if d.Address != "ул. Баумана, 44" {
++		t.Errorf("Address = %q, ожидается %q", d.Address, "ул. Баумана, 44")
++	}
++	wantPhones := []string{"+7 (843) 291-10-16"}
++	if len(d.Phones) != len(wantPhones) {
++		t.Fatalf("Phones = %q, ожидается %q (fax-объект игнорируется)", d.Phones, wantPhones)
++	}
++	for i, p := range wantPhones {
++		if d.Phones[i] != p {
++			t.Errorf("Phones[%d] = %q, ожидается %q", i, d.Phones[i], p)
++		}
++	}
++	wantURLs := []string{"https://vk.com/aasalon3d", "https://aasalon3d.ru"}
++	if len(d.URLs) != len(wantURLs) {
++		t.Fatalf("URLs = %q, ожидается %q", d.URLs, wantURLs)
++	}
++	for i, u := range wantURLs {
++		if d.URLs[i] != u {
++			t.Errorf("URLs[%d] = %q, ожидается %q", i, d.URLs[i], u)
++		}
++	}
++	if d.LastReviewAt != nil {
++		t.Errorf("LastReviewAt = %v, ожидается nil (Ф3: поле всегда nil)", *d.LastReviewAt)
++	}
++	if d.BranchCount != nil {
++		t.Errorf("BranchCount = %v, ожидается nil (branch — только список)", *d.BranchCount)
++	}
++}
++
++// TestParseDetailNoJSON — страница без встроенного JSON → нулевой Detail,
++// nil error (бриф §Task 6).
++func TestParseDetailNoJSON(t *testing.T) {
++	d, err := ParseDetail("<html><body><h1>Карточка организации</h1></body></html>")
++	if err != nil {
++		t.Fatalf("ParseDetail: err = %v, ожидается nil", err)
++	}
++	if d.Lat != 0 || d.Lon != 0 || d.Rating != 0 || d.Reviews != 0 || d.Address != "" ||
++		len(d.Phones) != 0 || len(d.URLs) != 0 ||
++		d.LastReviewAt != nil || d.BranchCount != nil {
++		t.Errorf("ParseDetail: Detail = %+v, ожидается нулевой", d)
++	}
++}
+diff --git a/parser/v2/internal/sources/twogis/testdata/detail.html b/parser/v2/internal/sources/twogis/testdata/detail.html
+new file mode 100644
+index 0000000..0d3966e
+--- /dev/null
++++ b/parser/v2/internal/sources/twogis/testdata/detail.html
+@@ -0,0 +1,17 @@
++<!DOCTYPE html>
++<html>
++<head>
++<meta charset="utf-8">
++<title>Карточка организации — 2ГИС, синтетическая фикстура</title>
++</head>
++<body>
++<script type="application/json">
++{"point":{"lat":55.7965,"lon":49.1082},
++ "contact_groups":[{"type":"phone","text":"+7 (843) 291-10-16"},{"type":"fax","text":"123"}],
++ "phones":[{"type":"phone","text":"+7 (843) 291-10-16"},{"type":"fax","text":"123"}],
++ "urls":["https://vk.com/aasalon3d","https://aasalon3d.ru"],
++ "reviews":{"general_rating":4.8,"general_review_count":59},
++ "address":"ул. Баумана, 44"}
++</script>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/twogis/testdata/list.html b/parser/v2/internal/sources/twogis/testdata/list.html
+new file mode 100644
+index 0000000..d87e9ce
+--- /dev/null
++++ b/parser/v2/internal/sources/twogis/testdata/list.html
+@@ -0,0 +1,21 @@
++<!DOCTYPE html>
++<html>
++<head>
++<meta charset="utf-8">
++<title>Список организаций — 2ГИС, синтетическая фикстура</title>
++</head>
++<body>
++<div class="result">
++  <a href="/kazan/firm/70000001012345678">
++    <span>Шоколад</span>
++    <span>4,8</span>
++    <span>59 отзывов</span>
++  </a>
++  <a href="/kazan/firm/70000001012345679">
++    <span>Аймеди</span>
++    <span>2 филиала</span>
++  </a>
++  <a href="/kazan/search/барбершоп/page/2">Далее</a>
++</div>
++</body>
++</html>
+diff --git a/parser/v2/internal/sources/twogis/twogis.go b/parser/v2/internal/sources/twogis/twogis.go
+index eb40306..25a63a7 100644
+--- a/parser/v2/internal/sources/twogis/twogis.go
++++ b/parser/v2/internal/sources/twogis/twogis.go
+@@ -1,13 +1,13 @@
+-// Package twogis — источник 2ГИС v2: URL-шаблоны списка и карточки.
+-// Пакет чистый: только сборка строк, сети (fetch, Ф4) и парсинг HTML
+-// (ParseList/ParseDetail, Ф3) здесь нет.
++// Package twogis — источник 2ГИС v2: URL-шаблоны списка и карточки, разбор
++// HTML (ParseList/ParseDetail — parse.go/detail.go, Ф3). Пакет чистый:
++// I/O нет, сети (fetch, Ф4) здесь нет.
+ //
+ // Шаблоны — ФАКТ v1 (V2-SPEC §2, RECON §4):
+ //
+ //	list   https://2gis.ru/{city_slug}/search/{rubric} (+/page/{n} при n>1)
+ //	detail https://2gis.ru/{city_slug}/firm/{source_id}
+ //
+ // Кодирование rubric — url.QueryEscape (выбор v2; в эталоне v1 запросы уже
+ // приходят в URL-encoded виде, escape-набор совместим). Районов у 2ГИС нет —
+ // только базовые рубрики (R6).
+ package twogis
