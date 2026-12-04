@@ -10,3 +10,7 @@ demos/
 
 # Node и прочий мусор
 node_modules/
+
+# Рантайм-данные парсера v2 (живые прогоны Ф7)
+parser/data/v2.db
+parser/data/export-v2/
