@@ -34,12 +34,16 @@ var (
 	// ratingRe — текст рейтинга: цифра 0–5, опционально [.,]цифра.
 	ratingRe = regexp.MustCompile(`^[0-5](?:[.,]\d)?$`)
 	// reviewsRe — число отзывов/оценок: цифры (допускаются пробелы
-	// и NBSP внутри) перед «оценк…/отзыв…».
-	reviewsRe = regexp.MustCompile(`^(\d[\d\s\x{00a0}]*)\s*(?:оценк|отзыв)`)
+	// и NBSP внутри) перед «оцен…/отзыв…». Стем «оцен» (не «оценк»):
+	// живой список 2ГИС (Ф7, 2026-12-04) пишет «N оценок» и «N оценки» —
+	// словоформа «оценок» стем «оценк» не матчит (нет пары «нк»).
+	reviewsRe = regexp.MustCompile(`^(\d[\d\s\x{00a0}]*)\s*(?:оцен|отзыв)`)
 	// branchRe — «N филиал…»: узловая форма v2 (якорь на начало
 	// текстового узла); исходная форма v1 `\s+\d+\s+филиал.*$` была
 	// для вырезания из середины полной строки — ПРЕДПОЛОЖЕНИЕ RECON §4.
-	branchRe = regexp.MustCompile(`^\d+\s+филиал.*$`)
+	// Между цифрой и «филиал…» живой список (Ф7) пишет NBSP, а не
+	// пробел: «4\u00a0филиала» — класс допускает \s и NBSP, как reviewsRe.
+	branchRe = regexp.MustCompile(`^\d+[\s\x{00a0}]+филиал.*$`)
 	// branchNumRe — ведущие цифры совпадения branchRe → число филиалов.
 	branchNumRe = regexp.MustCompile(`^\d+`)
 )
@@ -98,6 +102,8 @@ func ParseList(pageHTML, citySlug string) ([]ListItem, error) {
 // rating-/reviews-/branch-регэксп, исключается из имени независимо от
 // того, первый он или повторный: повторный узел отбрасывается, а не
 // попадает в nameParts (ruling R-ф2, иначе Name = «Шоколад 4,8»).
+// Незаполненные rating/reviews/branch добираются из блока карточки
+// (fillFromCard) — в живом списке 2ГИС они вне ссылки (Ф7).
 // Имя пустое или >160 рун → ok=false (правило v1).
 func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
 	var (
@@ -135,6 +141,9 @@ func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
 		}
 		nameParts = append(nameParts, t)
 	}
+	// Живой список 2ГИС (Ф7): рейтинг и счётчик отзывов лежат вне
+	// firm-ссылки — добор из блока карточки (только незаполненные поля).
+	fillFromCard(cardRoot(a), &it, &ratingSet, &reviewsSet, &branchSet)
 	it.SourceID = sourceID
 	it.Name = normalize.Clean(strings.Join(nameParts, " "))
 	if it.Name == "" || utf8.RuneCountInString(it.Name) > nameMaxRunes {
@@ -146,6 +155,66 @@ func linkItem(a *html.Node, sourceID string) (it ListItem, ok bool) {
 // isTextNode — предикат: текстовый узел (потомки ссылки).
 func isTextNode(n *html.Node) bool {
 	return n.Type == html.TextNode
+}
+
+// cardRoot — верхний предок ссылки, чьё поддерево содержит ровно одну
+// firm-ссылку (эту): блок карточки в живом списке 2ГИС. Живой факт Ф7
+// (2026-12-04, kazan/search/барбершоп): внутри firm-ссылки только имя,
+// а рейтинг («5», «4.9») и счётчик («519 оценок») — текстовые узлы
+// СОСЕДНИХ div той же карточки; добор ведётся по этой области. Ссылки
+// «N филиала» (/branches/) и рубрик (/search/) firm-id не имеют и
+// область не расширяют.
+func cardRoot(a *html.Node) *html.Node {
+	node := a
+	for node.Parent != nil && countFirmAnchors(node.Parent) == 1 {
+		node = node.Parent
+	}
+	return node
+}
+
+// countFirmAnchors — число <a> в поддереве с href, содержащим /firm/<id>
+// (firmIDRe).
+func countFirmAnchors(n *html.Node) int {
+	cnt := 0
+	for _, a := range dom.Elements(n, "a") {
+		if firmIDRe.MatchString(dom.Attr(a, "href")) {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+// fillFromCard — добор rating/reviews/branch из текстовых узлов карточки
+// (cardRoot) для полей, не найденных внутри самой ссылки. Имя скан не
+// трогает: оно собирается только из потомков firm-ссылки (правило v1).
+// Повторный узел не переопределяет заполненное поле (ruling R-ф2).
+func fillFromCard(card *html.Node, it *ListItem, ratingSet, reviewsSet, branchSet *bool) {
+	for _, tn := range dom.FindAll(card, isTextNode) {
+		t := strings.TrimSpace(tn.Data)
+		if t == "" {
+			continue
+		}
+		switch {
+		case ratingRe.MatchString(t):
+			if !*ratingSet {
+				if r, err := strconv.ParseFloat(strings.ReplaceAll(t, ",", "."), 64); err == nil {
+					it.Rating, *ratingSet = r, true
+				}
+			}
+		case reviewsRe.MatchString(t):
+			if !*reviewsSet {
+				if v, err := strconv.Atoi(stripSpaceDigits(reviewsRe.FindStringSubmatch(t)[1])); err == nil {
+					it.Reviews, *reviewsSet = v, true
+				}
+			}
+		case branchRe.MatchString(t):
+			if !*branchSet {
+				if n, err := strconv.Atoi(branchNumRe.FindString(t)); err == nil {
+					it.BranchCount, *branchSet = &n, true
+				}
+			}
+		}
+	}
 }
 
 // stripSpaceDigits убирает пробельные символы (включая NBSP) из захвата

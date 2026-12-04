@@ -117,6 +117,53 @@ func TestParseListFormats(t *testing.T) {
 	}
 }
 
+// TestParseListCardScope — структура живой страницы 2ГИС (Ф7,
+// testdata/list_card.html): внутри firm-ссылки только имя, рейтинг и
+// счётчик — текстовые узлы соседних div карточки; добор из карточки.
+// Пять карточек: «оценок», «отзывов», «отзыва», без числа, рейтинг 5
+// с NBSP-числом; «N филиала» из карточки, имя не разрастается.
+func TestParseListCardScope(t *testing.T) {
+	items, err := ParseList(readFixture(t, "list_card.html"), "kazan")
+	if err != nil {
+		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
+	}
+	if len(items) != 5 {
+		t.Fatalf("ParseList: len(items) = %d, ожидается 5", len(items))
+	}
+	cases := []struct {
+		name        string
+		rating      float64
+		reviews     int
+		branchCount *int
+	}{
+		{"OHOTNIKOV", 5, 519, ptrInt(4)}, // «519 оценок» (стем «оценк» не брал)
+		{"Топган", 4.9, 128, nil},        // «128 отзывов»
+		{"BarberMAFIA", 4.9, 3, nil},     // «3 отзыва»
+		{"Шипр", 0, 0, nil},              // без числа и рейтинга
+		{"Rock`n`cut", 5, 1592, nil},     // NBSP внутри цифр
+	}
+	for i, c := range cases {
+		it := items[i]
+		if it.Name != c.name {
+			t.Errorf("items[%d].Name = %q, ожидается %q (имя из ссылки, не из карточки)", i, it.Name, c.name)
+		}
+		if it.Rating != c.rating {
+			t.Errorf("items[%d].Rating = %v, ожидается %v", i, it.Rating, c.rating)
+		}
+		if it.Reviews != c.reviews {
+			t.Errorf("items[%d].Reviews = %d, ожидается %d", i, it.Reviews, c.reviews)
+		}
+		if c.branchCount == nil && it.BranchCount != nil {
+			t.Errorf("items[%d].BranchCount = %d, ожидается nil", i, *it.BranchCount)
+		}
+		if c.branchCount != nil && (it.BranchCount == nil || *it.BranchCount != *c.branchCount) {
+			t.Errorf("items[%d].BranchCount = %v, ожидается %d («4 филиала» из карточки)", i, it.BranchCount, *c.branchCount)
+		}
+	}
+}
+
+func ptrInt(n int) *int { return &n }
+
 // TestParseListDuplicateRating — повторный узел, матчащий rating-регэксп,
 // не попадает в имя (ruling R-ф2): «4,8» дважды → Rating 4.8 один раз,
 // Name без «4,8»; ссылка не скипается.
