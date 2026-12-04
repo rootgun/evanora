@@ -1,6 +1,7 @@
 // Файл parse.go — разбор страницы списка Яндекс.Карт (Ф3, Task 3).
-// Селекторы — ФАКТ бинарника v1 (RECON §4), взяты дословно. Функции чистые:
-// I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
+// Базовые селекторы — ФАКТ бинарника v1 (RECON §4); селектор сниппета и
+// порядок координат изменены живой сверкой Ф7 (2026-12-04, PARITY §6).
+// Функции чистые: I/O нет, HTML приходит строкой, сеть (fetch) — Ф4.
 
 package yandex
 
@@ -19,11 +20,11 @@ import (
 // тоже известен (бейдж верификации), но поле под него в ListItem НЕ заводится:
 // бейдж не сохраняется (бриф §Task 3).
 const (
-	snippetClass   = "search-snippet-view"                     // сниппет списка
+	snippetClass   = "search-snippet-view"                     // класс li-обёртки сниппета (селектор — на __body, см. ниже)
 	snippetObject  = "search-list-item"                        // значение data-object
 	snippetObjAttr = "data-object"                             // атрибут-маркер сниппета
 	snippetIDAttr  = "data-id"                                 // идентификатор сниппета
-	coordsAttr     = "data-coordinates"                        // координаты "lat,lon"
+	coordsAttr     = "data-coordinates"                        // координаты "lon,lat"
 	titleClass     = "search-business-snippet-view__title"     // имя
 	addressClass   = "search-business-snippet-view__address"   // адрес
 	ratingClass    = "business-rating-badge-view__rating-text" // рейтинг
@@ -32,7 +33,12 @@ const (
 	overlayTag     = "a"                                       // ссылка на карточку
 	overlayClass   = "link-overlay"
 	overlayPrefix  = "/maps/org/" // карточный href начинается с него
-	yandexBase     = "https://yandex.ru"
+	yandexBase     = "https://yandex.com"
+	// snippetBodyClass — маркер сниппета на живой странице (Ф7, 2026-12-04):
+	// data-object/data-id/data-coordinates и ВСЕ поля сниппета лежат внутри
+	// div.search-snippet-view__body; реконструкция v1 «оба условия на одном
+	// li» живой сверкой опровергнута (PARITY §6).
+	snippetBodyClass = "search-snippet-view__body"
 )
 
 // blockedMarkers — маркеры анти-бот страницы Яндекса (RECON §4); проверяются
@@ -50,10 +56,12 @@ var digitsRe = regexp.MustCompile(`\d+`)
 
 // ListItem — строка списка организаций Яндекс.Карт (RECON §4).
 type ListItem struct {
-	SourceID string // attr data-id
+	SourceID string
 	Name     string
 	Address  string
-	Lat, Lon float64 // attr data-coordinates "lat,lon"; нет → 0,0
+	// Lat, Lon — attr data-coordinates "lon,lat" (Ф7: первый компонент —
+	// долгота); нет → 0,0.
+	Lat, Lon float64
 	Rating   float64
 	Reviews  int
 	Rubrics  []string
@@ -86,8 +94,14 @@ func ParseList(pageHTML string) ([]ListItem, error) {
 		return nil, err
 	}
 	snippets := dom.FindAll(root, func(n *html.Node) bool {
-		return n.Type == html.ElementNode && n.Data == "li" &&
-			dom.HasClass(n, snippetClass) &&
+		// Селектор изменён живой сверкой Ф7 (2026-12-04): на живой странице
+		// сниппет — это div.search-snippet-view__body с
+		// data-object="search-list-item" внутри li.search-snippet-view;
+		// data-id/data-coordinates лежат на __body. Реконструкция v1 «оба
+		// условия на одном li» опровергнута (PARITY §6). Предикат строгий:
+		// класс __body встречается вне сниппетов.
+		return n.Type == html.ElementNode &&
+			dom.HasClass(n, snippetBodyClass) &&
 			dom.Attr(n, snippetObjAttr) == snippetObject
 	})
 	items := make([]ListItem, 0, len(snippets))
@@ -167,19 +181,21 @@ func rubricsOf(snippet *html.Node) []string {
 	return rubrics
 }
 
-// parseCoordinates разбирает значение атрибута data-coordinates "lat,lon";
-// значения нет или части не парсятся → 0,0.
+// parseCoordinates разбирает значение атрибута data-coordinates "lon,lat"
+// (живой факт Ф7: первый компонент — долгота, второй — широта; якорь:
+// data-id 1184768154 → «49.113678,55.796130», эталонная БД orgs:
+// lat=55.79613, lon=49.113678). Значения нет или части не парсятся → 0,0.
 func parseCoordinates(s string) (lat, lon float64) {
 	parts := strings.Split(s, ",")
 	if len(parts) != 2 {
 		return 0, 0
 	}
 	var err error
-	lat, err = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+	lon, err = strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
 	if err != nil {
 		return 0, 0
 	}
-	lon, err = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	lat, err = strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
 	if err != nil {
 		return 0, 0
 	}

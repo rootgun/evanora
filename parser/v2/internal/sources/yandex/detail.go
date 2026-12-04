@@ -25,8 +25,8 @@ var (
 
 // Detail — поля карточки организации Яндекс.Карт (RECON §4).
 type Detail struct {
-	Rating  float64 // блок reviews: general_rating
-	Reviews int     // блок reviews: general_review_count
+	Rating  float64 // блок ratingData: ratingValue (Ф7; был general_rating)
+	Reviews int     // блок ratingData: ratingCount (Ф7; был general_review_count)
 	Address string  // поле address, сырой захват (cardjson.Address)
 	// Phones — сырые строки телефонов: «value» из phones-блока, затем
 	// tel:-href; нормализация телефонов — конвейер (Ф6).

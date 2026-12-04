@@ -25,7 +25,9 @@ import (
 // runStableURLs — URL стаба полного прогона: list-страницы (константы
 // list_test.go) и detail-карточки (телефоны совпадают → метод phone).
 func runStableURLs() (pages map[string]string) {
-	uYCard := "https://yandex.ru/maps/org/barbershop_shokolad/123/"
+	// Карточка Яндекса — урл из живой карточки list-фикстуры (CardURL
+	// собирается с базой yandex.com — Ф7).
+	uYCard := "https://yandex.com/maps/org/barbershop_shokolad/123/"
 	uTCard := twogis.DetailURL("test", "88000000000001")
 	// Яндекс-карточка: телефон в формате Ф3 (value).
 	yCard := `{"phones":[{"value":"+7 (843) 291-10-16"}]}`

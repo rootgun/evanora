@@ -1,9 +1,15 @@
 // Package cardjson — общие регэкспы встроенного JSON карточек v2 (Ф3).
 //
-// Регэкспы — ФАКТ бинарника v1, RECON §4, взяты дословно. Захваты сырые:
-// JSON-эскейпы (\", \uXXXX) не разворачиваются — выбор v2, регистрируется в
-// PARITY на этапе Task 11, живая сверка Ф7. Пакет не выполняет I/O и не
-// импортирует net/http: функции принимают строку HTML, сеть — Ф4.
+// Регэкспы — ФАКТ бинарника v1, RECON §4, взяты дословно; блок ratingData —
+// живой формат Ф7 (2026-12-04). Живых формата ДВА, оба подтверждены живыми
+// страницами 2026-12-04 (PARITY §6): Яндекс — ratingData (v1-формат reviews
+// с general_rating/general_review_count у Яндекса сменился после эталона),
+// 2ГИС — v1-формат general_rating (живая карточка 2ГИС всё ещё в нём),
+// поэтому ReviewsBlock двойной. Захваты
+// сырые: JSON-эскейпы (\", \uXXXX) не разворачиваются — выбор v2,
+// регистрируется в PARITY на этапе Task 11, живая сверка Ф7. Пакет не
+// выполняет I/O и не импортирует net/http: функции принимают строку HTML,
+// сеть — Ф4.
 package cardjson
 
 import (
@@ -12,9 +18,23 @@ import (
 )
 
 var (
-	// reviewsRe — блок reviews: general_rating + general_review_count.
-	// Третий захват (general_review_count_with_stars) есть в регэкспе v1
-	// и игнорируется.
+	// ratingBlockRe — блок ratingData карточки: живой формат Яндекса Ф7
+	// (2026-12-04), например {"ratingCount":514,"ratingValue":5,
+	// "reviewCount":341}. Формат v1 («reviews» с
+	// general_rating/general_review_count) у Яндекса сменился после эталона
+	// — на живых страницах Яндекса 0 вхождений; у 2ГИС он жив (см.
+	// reviewsRe, PARITY §6). Берётся первое вхождение.
+	ratingBlockRe = regexp.MustCompile(`"ratingData"\s*:\s*\{[^{}]*\}`)
+	// ratingCountRe — число ОЦЕНОК внутри блока ratingData (семантика
+	// reviews: v1 держал reviews≈ratingCount, не reviewCount — Ф7).
+	ratingCountRe = regexp.MustCompile(`"ratingCount"\s*:\s*(\d+)`)
+	// ratingValueRe — рейтинг внутри блока ratingData.
+	ratingValueRe = regexp.MustCompile(`"ratingValue"\s*:\s*([0-9.]+)`)
+	// reviewsRe — v1-регэксп «reviews» с general_rating/general_review_count:
+	// ФАКТ бинарника v1 (RECON §4), дословно. Живой формат 2ГИС (Ф7,
+	// 2026-12-04): живая карточка 2ГИС всё ещё отдаёт general_rating/
+	// general_review_count (PARITY §6). Третий захват
+	// (general_review_count_with_stars) игнорируется.
 	reviewsRe = regexp.MustCompile(`"reviews"\s*:\s*\{\s*"general_rating"\s*:\s*([0-9.]+)\s*,\s*"general_review_count"\s*:\s*(\d+)(?:\s*,\s*"general_review_count_with_stars"\s*:\s*(\d+))?`)
 	// addressRe — значение поля address.
 	addressRe = regexp.MustCompile(`"address"\s*:\s*"([^"]+)"`)
@@ -28,22 +48,39 @@ var (
 	phoneObjectRe = regexp.MustCompile(`\{[^{}]*\}`)
 )
 
-// ReviewsBlock извлекает рейтинг и число отзывов из блока reviews.
-// Блока нет или число не парсится → (0, 0, false).
+// ReviewsBlock извлекает рейтинг и число отзывов карточки (сигнатура
+// сохранена: раньше блок назывался reviews). Живых формата ДВА (Ф7,
+// 2026-12-04, PARITY §6): сначала пробуется блок ratingData (живой формат
+// Яндекса), при промахе — v1-регэксп «reviews» с general_rating/
+// general_review_count (живой формат 2ГИС). Ни один формат не совпал →
+// (0, 0, false).
 func ReviewsBlock(pageHTML string) (rating float64, reviews int, ok bool) {
-	m := reviewsRe.FindStringSubmatch(pageHTML)
-	if m == nil {
-		return 0, 0, false
+	// Формат 1: ratingData (Яндекс, Ф7).
+	b := ratingBlockRe.FindString(pageHTML)
+	if b != "" {
+		mc := ratingCountRe.FindStringSubmatch(b)
+		mv := ratingValueRe.FindStringSubmatch(b)
+		if mc != nil && mv != nil {
+			c, err1 := strconv.Atoi(mc[1])
+			r, err2 := strconv.ParseFloat(mv[1], 64)
+			if err1 == nil && err2 == nil {
+				return r, c, true
+			}
+		}
 	}
-	r, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return 0, 0, false
+	// Формат 2: v1-регэксп «reviews» с general_rating (2ГИС, Ф7).
+	if m := reviewsRe.FindStringSubmatch(pageHTML); m != nil {
+		r, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			return 0, 0, false
+		}
+		c, err := strconv.Atoi(m[2])
+		if err != nil {
+			return 0, 0, false
+		}
+		return r, c, true
 	}
-	c, err := strconv.Atoi(m[2])
-	if err != nil {
-		return 0, 0, false
-	}
-	return r, c, true
+	return 0, 0, false
 }
 
 // Address извлекает значение поля address (сырой захват, без разворота

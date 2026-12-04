@@ -192,3 +192,9 @@ Rulings I made (исчерпывающе):
 Открытые вопросы человеку:
 - Пуш b4310b5..5f86b7e (11 коммитов) в origin/main — по решению человека (журнал «Ф5 закрыт» пуш отложен решением человека).
 - Ф7 (живые прогоны/приёмка) — не начинать без отдельного «ок».
+
+## 2026-12-04 — хост Яндекса: yandex.com (Ф7)
+
+- Что изменилось: list/detail ходят на yandex.com вместо yandex.ru (RECON §4 — факт v1 yandex.ru); маркер сниппета перенесён на div.search-snippet-view__body (data-object/data-id/data-coordinates), data-coordinates — «lon,lat»; рейтинг/отзывы карточки — из ratingData (ratingCount → reviews, v1-якорь 513≈514), cardjson.ReviewsBlock — двойной (ratingData + фолбэк v1 general_rating, т.к. живая 2ГИС-карточка всё ещё v1-формат).
+- Почему: живые факты Ф7 (2026-12-04, VPS и RU-IP): yandex.ru с не-RU IP отдаёт SPA без SSR, yandex.com отдаёт SSR с любого IP, robots /maps/ разрешён, maps.yandex.com редиректит в yandex.com/maps (используется финальный хост); реконструкция v1 «оба условия сниппета на одном li» и порядок «lat,lon» живьём опровергнуты (якорь data-id 1184768154 ↔ эталонная БД). Реестр: PARITY §1/§6; фиксация: yandex.go, parse.go, cardjson.go; леджер .superpowers/sdd/parser-v2-acceptance/.
+- Последствие: значения текстовых полей приходят в английской локали хоста («Pavlyukhina Street, 99», «Barber shop»); имена бизнесов без изменений; расхождение значений с эталоном (.ru, русская локаль) осознанное. Решение человека 2026-12-04.

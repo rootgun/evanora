@@ -13,19 +13,42 @@ const pageHTML = `{"reviews":{"general_rating":4.8,"general_review_count":59,` +
 	`"phones":[{"value":"+7 (917) 234-93-13"}],` +
 	`"urls":["https://vk.com/x","https://foo.ru"]}`
 
-// TestReviewsBlock - блок reviews разбирается: рейтинг и число отзывов;
-// третий захват (general_review_count_with_stars) есть в регэкспе v1 и
-// игнорируется (бриф §Task 2, RECON §4).
+// TestReviewsBlock - два живых формата (Ф7, 2026-12-04, PARITY §6):
+// ratingData (Яндекс: ratingCount → reviews, ratingValue → rating) и
+// v1-регэксп «reviews» с general_rating (2ГИС); третий захват v1
+// (general_review_count_with_stars) есть в регэкспе v1 и игнорируется
+// (бриф §Task 2, RECON §4). Негатив: блок без ключей → (0, 0, false);
+// случай «блоков нет вовсе» - в TestReviewsBlockNegative.
 func TestReviewsBlock(t *testing.T) {
-	rating, reviews, ok := ReviewsBlock(pageHTML)
+	// Формат ratingData (Яндекс, живая карточка 2026-12-04): 5.0/514;
+	// reviewCount=341 игнорируется (reviews = ratingCount — Ф7).
+	rating, reviews, ok := ReviewsBlock(`{"ratingData":{"ratingCount":514,"ratingValue":5,"reviewCount":341}}`)
 	if !ok {
-		t.Fatal("ReviewsBlock: ok = false, ожидается true")
+		t.Fatal("ReviewsBlock(ratingData): ok = false, ожидается true")
+	}
+	if rating != 5.0 {
+		t.Errorf("ReviewsBlock(ratingData): rating = %v, ожидается 5.0", rating)
+	}
+	if reviews != 514 {
+		t.Errorf("ReviewsBlock(ratingData): reviews = %d, ожидается 514", reviews)
+	}
+	// Формат v1 (2ГИС): существующая константа pageHTML - 4.8/59.
+	rating, reviews, ok = ReviewsBlock(pageHTML)
+	if !ok {
+		t.Fatal("ReviewsBlock(v1): ok = false, ожидается true")
 	}
 	if rating != 4.8 {
-		t.Errorf("ReviewsBlock: rating = %v, ожидается 4.8", rating)
+		t.Errorf("ReviewsBlock(v1): rating = %v, ожидается 4.8", rating)
 	}
 	if reviews != 59 {
-		t.Errorf("ReviewsBlock: reviews = %d, ожидается 59", reviews)
+		t.Errorf("ReviewsBlock(v1): reviews = %d, ожидается 59", reviews)
+	}
+	// Негатив: блок есть, ключей нет - в обоих форматах → (0, 0, false).
+	for _, page := range []string{`{"ratingData":{"foo":1}}`, `{"reviews":{"foo":1}}`} {
+		rating, reviews, ok := ReviewsBlock(page)
+		if ok || rating != 0 || reviews != 0 {
+			t.Errorf("ReviewsBlock(%s) = (%v, %d, %v), ожидается (0, 0, false)", page, rating, reviews, ok)
+		}
 	}
 }
 

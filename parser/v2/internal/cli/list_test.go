@@ -44,18 +44,22 @@ func stubFetcher(pages map[string]string) pageFetcher {
 
 // yandexListPage — 2 сниппета: yndx-1 выше порога (59 отзывов, 4.8,
 // координаты, адрес, рубрика, карточный href), yndx-2 ниже (0/0).
+// Структура — живая (Ф7, 2026-12-04, PARITY §6): data-object/data-id/
+// data-coordinates и ВСЕ поля сниппета — на div.search-snippet-view__body
+// внутри li.search-snippet-view (не на самом li); data-coordinates —
+// «lon,lat» (первый компонент — долгота).
 const yandexListPage = `<html><body><ul>
-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-1" data-coordinates="55.87,49.10">
+<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-1" data-coordinates="49.10,55.87">
   <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
   <div class="search-business-snippet-view__address">ул. Салиха Батыева, 17</div>
   <div class="business-rating-badge-view__rating-text">4,8</div>
   <div class="business-rating-with-text-view__count">59 отзывов</div>
   <div class="search-business-snippet-view__category">Барбершоп</div>
   <a class="link-overlay" href="/maps/org/barbershop_shokolad/123/">Барбершоп Шоколад</a>
-</li>
-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-2">
+</div></li>
+<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-2">
   <div class="search-business-snippet-view__title">Маникюрная студия Аймеди</div>
-</li>
+</div></li>
 </ul></body></html>`
 
 // twogisListPage — 2 firm-ссылки: 88000000000001 выше порога
@@ -258,8 +262,8 @@ func TestRunListPhase(t *testing.T) {
 	if y1.Rating != 4.8 || y1.Reviews != 59 {
 		t.Errorf("y1.Rating/Reviews = %v/%d, хочу 4.8/59", y1.Rating, y1.Reviews)
 	}
-	if y1.CardURL != "https://yandex.ru/maps/org/barbershop_shokolad/123/" {
-		t.Errorf("y1.CardURL = %q (полный URL из ListItem)", y1.CardURL)
+	if y1.CardURL != "https://yandex.com/maps/org/barbershop_shokolad/123/" {
+		t.Errorf("y1.CardURL = %q (полный URL из ListItem, база yandex.com — Ф7)", y1.CardURL)
 	}
 	if len(y1.Rubrics) != 1 || y1.Rubrics[0] != "Барбершоп" {
 		t.Errorf("y1.Rubrics = %q, хочу [Барбершоп]", y1.Rubrics)

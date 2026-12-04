@@ -22,16 +22,41 @@ func readFixture(t *testing.T, name string) string {
 	return string(b)
 }
 
-// TestParseList — полный разбор списка (бриф §Task 3): два сниппета с
-// data-id, сниппет без data-id пропускается; все поля items[0] и items[1]
-// сверяются с ожиданиями брифа дословно.
+// TestParseList — полный разбор списка (бриф §Task 3, разметка обновлена
+// живой сверкой Ф7 2026-12-04): сниппет — li.search-snippet-view >
+// div.search-snippet-view__body(data-object, data-id, data-coordinates) >
+// поля; data-coordinates — «lon,lat». Два сниппета с data-id, div.__body без
+// data-object пропускается, сниппет без data-id пропускается; все поля
+// items[0] и items[1] сверяются дословно.
 func TestParseList(t *testing.T) {
-	items, err := ParseList(readFixture(t, "list.html"))
+	// Структура скопирована с живого фрагмента yandex.com (Ф7); decoy —
+	// div.__body вне сниппета (такая разметка встречается на странице).
+	page := `<!DOCTYPE html><html><body><ul>
+<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-001" data-log-id="log-1" data-coordinates="49.1082,55.8721">
+  <div class="search-business-snippet-view__title">Барбершоп Шоколад</div>
+  <div class="search-business-snippet-view__address">ул. Салиха Батыева, 17</div>
+  <div class="business-rating-badge-view__rating-text">4.8</div>
+  <div class="business-rating-with-text-view__count">59 оценок</div>
+  <div class="search-business-snippet-view__category">Барбершоп</div>
+  <div class="search-business-snippet-view__category">Салон красоты</div>
+  <a class="link-overlay" href="/maps/org/barbershop_shokolad/123/"></a>
+</div></li>
+<div class="search-snippet-view__body" data-id="yndx-decoy" data-coordinates="1,2">
+  <div class="search-business-snippet-view__title">Кусок разметки вне списка</div>
+</div>
+<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-002" data-log-id="log-2">
+  <div class="search-business-snippet-view__title">Маникюрная студия Аймеди</div>
+</div></li>
+<li aria-current="false" class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item">
+  <div class="search-business-snippet-view__title">Сниппет без идентификатора</div>
+</div></li>
+</ul></body></html>`
+	items, err := ParseList(page)
 	if err != nil {
 		t.Fatalf("ParseList: неожиданная ошибка: %v", err)
 	}
 	if len(items) != 2 {
-		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (сниппет без data-id пропускается)", len(items))
+		t.Fatalf("ParseList: len(items) = %d, ожидается 2 (div без data-object и сниппет без data-id пропускаются)", len(items))
 	}
 
 	it := items[0]
@@ -56,9 +81,9 @@ func TestParseList(t *testing.T) {
 	if len(it.Rubrics) != 2 || it.Rubrics[0] != "Барбершоп" || it.Rubrics[1] != "Салон красоты" {
 		t.Errorf("items[0].Rubrics = %q, ожидается [Барбершоп Салон красоты]", it.Rubrics)
 	}
-	if it.CardURL != "https://yandex.ru/maps/org/barbershop_shokolad/123/" {
+	if it.CardURL != "https://yandex.com/maps/org/barbershop_shokolad/123/" {
 		t.Errorf("items[0].CardURL = %q, ожидается %q",
-			it.CardURL, "https://yandex.ru/maps/org/barbershop_shokolad/123/")
+			it.CardURL, "https://yandex.com/maps/org/barbershop_shokolad/123/")
 	}
 
 	it = items[1]
@@ -145,14 +170,17 @@ func TestParseListEmpty(t *testing.T) {
 
 // TestParseListFormats — форматные варианты полей списка (бриф §Task 3):
 // рейтинг с запятой → ParseFloat после замены на точку; число отзывов —
-// первая последовательность цифр в тексте.
+// первая последовательность цифр в тексте; data-coordinates — «lon,lat»
+// (Ф7). Разметка — живая структура (Ф7, 2026-12-04): сниппет —
+// div.search-snippet-view__body(data-object, data-id, data-coordinates)
+// внутри li.search-snippet-view, как в TestParseList.
 func TestParseListFormats(t *testing.T) {
 	page := `<html><body><ul>
-<li class="search-snippet-view" data-object="search-list-item" data-id="yndx-010" data-coordinates="55.1,49.2">
+<li class="search-snippet-view"><div role="presentation" class="search-snippet-view__body _type_business" data-object="search-list-item" data-id="yndx-010" data-coordinates="49.2,55.1">
   <div class="search-business-snippet-view__title">Салон Пример</div>
   <div class="business-rating-badge-view__rating-text">4,7</div>
   <div class="business-rating-with-text-view__count">Отзывов: 132</div>
-</li>
+</div></li>
 </ul></body></html>`
 	items, err := ParseList(page)
 	if err != nil {
@@ -161,11 +189,18 @@ func TestParseListFormats(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("ParseList: len(items) = %d, ожидается 1", len(items))
 	}
+	if items[0].SourceID != "yndx-010" {
+		t.Errorf("SourceID = %q, ожидается %q", items[0].SourceID, "yndx-010")
+	}
 	if items[0].Rating != 4.7 {
 		t.Errorf("Rating = %v, ожидается 4.7 (запятая → точка)", items[0].Rating)
 	}
 	if items[0].Reviews != 132 {
 		t.Errorf("Reviews = %d, ожидается 132 (первая последовательность цифр)", items[0].Reviews)
+	}
+	if items[0].Lat != 55.1 || items[0].Lon != 49.2 {
+		t.Errorf("Lat/Lon = %v/%v, ожидается 55.1/49.2 (data-coordinates «lon,lat»)",
+			items[0].Lat, items[0].Lon)
 	}
 }
 
