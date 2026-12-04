@@ -6,7 +6,7 @@
 // RECON §4), но с не-RU IP yandex.ru отдаёт 302 → yandex.com без SSR-списка;
 // yandex.com/maps/... отдаёт SSR с любого IP (проверено RU-IP и VPS), robots
 // yandex.com /maps/ разрешён. Используется финальный хост yandex.com
-// (map.yandex.com редиректит туда же), решение человека — Ф7, запись в
+// (maps.yandex.com редиректит туда же), решение человека — Ф7, запись в
 // docs/DECISIONS.md, реестр PARITY §6:
 //
 //	list   https://yandex.com/maps/{region}/{city_slug}/search/{query}/?page={n}
