@@ -130,3 +130,67 @@ func TestRawCaptures(t *testing.T) {
 		t.Errorf("Address = %q, ожидается сырой захват %q", got, want)
 	}
 }
+
+// TestAddressName - живой формат 2ГИС (2026-12-04, PARITY §6): адрес в
+// строке address_name; ключ address при этом ОБЪЕКТ, и v1-регэксп Address
+// живьём не матчит (негатив в структуре). Промах → пустая строка.
+func TestAddressName(t *testing.T) {
+	page := `{"address_name":"ул. Баумана, 44","address":{"building_id":"1","components":[]}}`
+	if got := AddressName(page); got != "ул. Баумана, 44" {
+		t.Errorf("AddressName = %q, ожидается %q", got, "ул. Баумана, 44")
+	}
+	// Негатив: маркера нет → "".
+	if got := AddressName(`{"foo":1}`); got != "" {
+		t.Errorf("AddressName без блока = %q, ожидается пустая строка", got)
+	}
+}
+
+// TestContactGroupsBlock - внутренности массива contact_groups (живой
+// формат 2026-12-04, PARITY §6): якорь на ключ, баланс скобок с учётом
+// строк JSON. Блок содержит вложенные группы; скобки ] и } внутри
+// строковых значений глубину не ломают; JSON-эскейп \" внутри строки
+// обрабатывается. Промах → ("", false).
+func TestContactGroupsBlock(t *testing.T) {
+	// Позитив: маркер + вложенные группы (две группы).
+	page := `{"x":1,"contact_groups":[{"contacts":[{"type":"website","value":"https://link.2gis.ru/a"}]},` +
+		`{"contacts":[{"type":"phone","value":"+78432911016"}]}],"y":2}`
+	block, ok := ContactGroupsBlock(page)
+	if !ok {
+		t.Fatal("ContactGroupsBlock: ok = false, ожидается true")
+	}
+	want := `{"contacts":[{"type":"website","value":"https://link.2gis.ru/a"}]},` +
+		`{"contacts":[{"type":"phone","value":"+78432911016"}]}`
+	if block != want {
+		t.Errorf("ContactGroupsBlock = %q, ожидается %q (внутренности массива, без скобок)", block, want)
+	}
+	// Строковое значение с ] и } внутри кавычек: глубина не ломается.
+	page = `{"contact_groups":[{"contacts":[{"text":"] } скобки","type":"phone","value":"+7"}]}],"tail":[1,2]}`
+	block, ok = ContactGroupsBlock(page)
+	if !ok {
+		t.Fatal("ContactGroupsBlock(скобки в строке): ok = false, ожидается true")
+	}
+	if !strings.Contains(block, `"] } скобки"`) {
+		t.Errorf("ContactGroupsBlock(скобки в строке) = %q, не содержит строку со скобками", block)
+	}
+	if strings.Contains(block, `"tail"`) {
+		t.Errorf("ContactGroupsBlock(скобки в строке) = %q, захватил чужой хвост", block)
+	}
+	// JSON-эскейп \" внутри строки: эскейп-символ не закрывает строку,
+	// структурные символы после него считаются правильно.
+	page = `{"contact_groups":[{"contacts":[{"text":"кафе \"Мост\"","type":"phone","value":"+7"}]}]}`
+	block, ok = ContactGroupsBlock(page)
+	if !ok {
+		t.Fatal("ContactGroupsBlock(эскейп): ok = false, ожидается true")
+	}
+	if !strings.Contains(block, `\"Мост\"`) {
+		t.Errorf("ContactGroupsBlock(эскейп) = %q, не содержит строку с \\\"", block)
+	}
+	// Промахи: маркера нет → ("", false); маркер есть, парной ] нет →
+	// ("", false).
+	if b, ok := ContactGroupsBlock(`{"foo":1}`); ok || b != "" {
+		t.Errorf("ContactGroupsBlock без маркера = (%q, %v), ожидается (\"\", false)", b, ok)
+	}
+	if b, ok := ContactGroupsBlock(`{"contact_groups":[{"a":1}`); ok || b != "" {
+		t.Errorf("ContactGroupsBlock без парной ] = (%q, %v), ожидается (\"\", false)", b, ok)
+	}
+}

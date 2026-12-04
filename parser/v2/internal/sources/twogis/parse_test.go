@@ -247,3 +247,60 @@ func TestParseDetailNoJSON(t *testing.T) {
 		t.Errorf("ParseDetail: Detail = %+v, ожидается нулевой", d)
 	}
 }
+
+// TestParseDetailStateFormat — живой формат карточки 2ГИС (2026-12-04,
+// PARITY §6, testdata/detail_state.html): initialState через JSON.parse;
+// адрес — строка address_name (address — объект, v1-регэксп не матчит);
+// телефоны — contact_groups → контакты с "type":"phone", значение из
+// "value" (машинный формат без NBSP); whatsapp/telegram НЕ телефоны;
+// point/reviews — регэкспы v1 живы.
+func TestParseDetailStateFormat(t *testing.T) {
+	d, err := ParseDetail(readFixture(t, "detail_state.html"))
+	if err != nil {
+		t.Fatalf("ParseDetail: неожиданная ошибка: %v", err)
+	}
+	if d.Lat != 55.7965 || d.Lon != 49.1082 {
+		t.Errorf("Lat/Lon = %v/%v, ожидается 55.7965/49.1082", d.Lat, d.Lon)
+	}
+	if d.Rating != 4.8 {
+		t.Errorf("Rating = %v, ожидается 4.8", d.Rating)
+	}
+	if d.Reviews != 59 {
+		t.Errorf("Reviews = %d, ожидается 59", d.Reviews)
+	}
+	if d.Address != "ул. Баумана, 44" {
+		t.Errorf("Address = %q, ожидается %q (address_name живого формата)", d.Address, "ул. Баумана, 44")
+	}
+	wantPhones := []string{"+78432911016"}
+	if len(d.Phones) != len(wantPhones) {
+		t.Fatalf("Phones = %q, ожидается %q (whatsapp/telegram не попали, value без NBSP)", d.Phones, wantPhones)
+	}
+	if d.Phones[0] != wantPhones[0] {
+		t.Errorf("Phones[0] = %q, ожидается %q", d.Phones[0], wantPhones[0])
+	}
+	if d.LastReviewAt != nil {
+		t.Errorf("LastReviewAt = %v, ожидается nil (Ф3: поле всегда nil)", *d.LastReviewAt)
+	}
+	if d.BranchCount != nil {
+		t.Errorf("BranchCount = %v, ожидается nil (branch — только список)", *d.BranchCount)
+	}
+
+	// Негатив (инлайн): contact_groups есть, контактов type:"phone" нет
+	// (website/email/whatsapp/telegram) → Phones пустой; при этом адрес и
+	// телефонный блок структуру не ломают.
+	page := `<html><body><script>var initialState = JSON.parse('{"data":{"entity":{"profile":{"70000001067386772":{"data":` +
+		`{"address_name":"ул. Баумана, 45","address":{"building_id":"x","components":[]},` +
+		`"contact_groups":[{"contacts":[{"text":"https://link.2gis.ru/xyz","type":"website","value":"https://link.2gis.ru/xyz"},` +
+		`{"text":"WhatsApp","type":"whatsapp","value":"https://wa.me/78432911016"}]}],` +
+		`"point":{"lat":55.7966,"lon":49.1083},"reviews":{"general_rating":4.5,"general_review_count":12}}}}}}}');</script></body></html>`
+	dn, err := ParseDetail(page)
+	if err != nil {
+		t.Fatalf("ParseDetail(neg): неожиданная ошибка: %v", err)
+	}
+	if len(dn.Phones) != 0 {
+		t.Errorf("Phones = %q, ожидается пустой (type:phone нет)", dn.Phones)
+	}
+	if dn.Address != "ул. Баумана, 45" {
+		t.Errorf("Address = %q, ожидается %q (негатив не ломает адрес)", dn.Address, "ул. Баумана, 45")
+	}
+}

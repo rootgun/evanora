@@ -15,6 +15,7 @@ package cardjson
 import (
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -36,8 +37,14 @@ var (
 	// general_review_count (PARITY §6). Третий захват
 	// (general_review_count_with_stars) игнорируется.
 	reviewsRe = regexp.MustCompile(`"reviews"\s*:\s*\{\s*"general_rating"\s*:\s*([0-9.]+)\s*,\s*"general_review_count"\s*:\s*(\d+)(?:\s*,\s*"general_review_count_with_stars"\s*:\s*(\d+))?`)
-	// addressRe — значение поля address.
+	// addressRe — значение поля address (v1-формат: строка; в живом
+	// формате 2026-12-04 address — ОБЪЕКТ, адрес берётся из address_name —
+	// см. addressNameRe, PARITY §6).
 	addressRe = regexp.MustCompile(`"address"\s*:\s*"([^"]+)"`)
+	// addressNameRe — значение поля address_name: живой формат 2ГИС
+	// (2026-12-04, PARITY §6), строка «улица Такая-то, 1». Берётся первое
+	// вхождение. Захват сырой, без разворота JSON-эскейпов.
+	addressNameRe = regexp.MustCompile(`"address_name"\s*:\s*"([^"]+)"`)
 	// phonesRe — внутренности массива phones (однострочный (?s)).
 	phonesRe = regexp.MustCompile(`(?s)"phones"\s*:\s*\[(.*?)\]`)
 	// urlsRe — содержимое массива urls: список строк-элементов через запятую.
@@ -91,6 +98,77 @@ func Address(pageHTML string) string {
 		return ""
 	}
 	return m[1]
+}
+
+// AddressName извлекает значение поля address_name — живой формат 2ГИС
+// (2026-12-04, PARITY §6), аналог Address. В живом HTML ключ address —
+// ОБЪЕКТ (building_id, components), поэтому v1-регэксп Address живьём
+// не матчит; адрес живой карточки лежит в строке address_name. Первое
+// вхождение, промах → "". Захват сырой.
+func AddressName(pageHTML string) string {
+	m := addressNameRe.FindStringSubmatch(pageHTML)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// ContactGroupsBlock возвращает внутренности массива contact_groups —
+// живой формат телефонов/контактов карточки 2ГИС (2026-12-04, PARITY §6).
+// Реализация НЕ регэкспом: массив вложенный ([...] групп), поэтому — скан
+// по ключу-якорю (якорь на ключ "contact_groups", не на CSS-классы): от
+// первого вхождения маркера ищется открывающая [, затем — парная ] с
+// учётом глубины [/{/]/} и строк JSON (внутри "..." структурные символы
+// не считаются; эскейпы \" и \\ внутри строки обрабатываются флагом).
+// Возврат — текст между [ и парной ] (не включительно). Маркера или
+// парной ] не нашлось (текст кончился) → ("", false). Ключ "contact_groups"
+// — строка-маркер v1 (detail.go), в живом JSON пишется дословно.
+func ContactGroupsBlock(pageHTML string) (block string, ok bool) {
+	const marker = `"contact_groups"`
+	i := strings.Index(pageHTML, marker)
+	if i < 0 {
+		return "", false
+	}
+	// От маркера — первый символ '[' (открывающая скобка массива).
+	j := strings.IndexByte(pageHTML[i+len(marker):], '[')
+	if j < 0 {
+		return "", false
+	}
+	start := i + len(marker) + j + 1 // позиция за '['
+	depth := 1
+	inStr := false
+	esc := false
+	for k := start; k < len(pageHTML); k++ {
+		c := pageHTML[k]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if c == '\\' {
+				esc = true
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '[', '{':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return pageHTML[start:k], true
+			}
+		case '}':
+			depth--
+		}
+	}
+	return "", false
 }
 
 // PhonesBlock возвращает внутренности массива phones целиком (текст между
