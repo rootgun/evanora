@@ -1,0 +1,434 @@
+ parser/v2/internal/cli/cli.go      |  39 ++++++++-
+ parser/v2/internal/cli/run.go      |  32 +++++---
+ parser/v2/internal/cli/run_test.go | 163 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 222 insertions(+), 12 deletions(-)
+---
+90c9828 feat(v2): cli ΓÇö ╤ä╨╗╨░╨│╨╕ -niche ╨╕ -district ╨┤╨╗╤Å ╤ü╨╗╨░╨╣╤ü╨░ ╨┐╤Ç╨╛╨│╨╛╨╜╨░
+---
+diff --git a/parser/v2/internal/cli/cli.go b/parser/v2/internal/cli/cli.go
+index eeb7f70..d2d8e92 100644
+--- a/parser/v2/internal/cli/cli.go
++++ b/parser/v2/internal/cli/cli.go
+@@ -1,31 +1,34 @@
+ // Package cli — командная строка парсера v2 (V2-SPEC §11): все четыре
+ // команды реализованы (Ф6): run (пайплайн §3), status, recompute, export.
+ package cli
+ 
+ import (
+ 	"flag"
+ 	"fmt"
+ 	"io"
+ 	"os"
++	"slices"
+ 	"strings"
+ )
+ 
+ const (
+ 	exitUsage = 2 // ошибка использования: неизвестная команда или флаг
+ )
+ 
+ // options — разобранные флаги командной строки.
+ type options struct {
+ 	config     string
+ 	runID      int
+ 	rubric     stringList
++	niche      string
++	district   stringList
+ 	source     string
+ 	maxPages   int
+ 	minReviews int
+ }
+ 
+ // stringList — повторяемый строковый флаг: каждое вхождение -rubric
+ // добавляется в список, значения не перезаписывают друг друга.
+ type stringList []string
+ 
+ func (l *stringList) String() string { return strings.Join(*l, ",") }
+@@ -65,20 +68,26 @@ func run(args []string, stdout, stderr io.Writer) int {
+ 		return exitUsage
+ 	}
+ 
+ 	a, err := openApp(opts.config)
+ 	if err != nil {
+ 		fmt.Fprintf(stderr, "%s: %v\n", cmd, err)
+ 		return exitFail
+ 	}
+ 	defer a.st.Close()
+ 
++	// Флаги слайса прогона (-niche/-district) проверяются после openApp:
++	// значения сверяются с конфигом, команда — только run.
++	if cmd == "run" && !validateSlice(a, opts, stderr) {
++		return exitUsage
++	}
++
+ 	switch cmd {
+ 	case "export":
+ 		return cmdExport(a, opts, stderr)
+ 	case "status":
+ 		return cmdStatus(a, opts, stdout, stderr)
+ 	case "run":
+ 		return cmdRun(a, opts, stderr)
+ 	default: // recompute (вход проверен выше)
+ 		return cmdRecompute(a, opts, stdout, stderr)
+ 	}
+@@ -86,20 +95,48 @@ func run(args []string, stdout, stderr io.Writer) int {
+ 
+ // newFlagSet собирает набор флагов команды; run и тесты используют его.
+ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, *options) {
+ 	opts := &options{}
+ 	fs := flag.NewFlagSet("parser-v2 "+cmd, flag.ContinueOnError)
+ 	fs.SetOutput(stderr)
+ 	fs.Usage = func() { usage(stderr) }
+ 	fs.StringVar(&opts.config, "config", "config.yaml", "путь к config.yaml")
+ 	fs.IntVar(&opts.runID, "run", 0, "run_id (0 = последний прогон)")
+ 	fs.Var(&opts.rubric, "rubric", "рубрики для обхода; флаг можно повторять")
++	fs.StringVar(&opts.niche, "niche", "", "ниша из конфига (слайс прогона)")
++	fs.Var(&opts.district, "district", "районы из конфига; флаг можно повторять")
+ 	fs.StringVar(&opts.source, "source", "both", "источник: yandex|2gis|both")
+ 	fs.IntVar(&opts.maxPages, "max-pages", 0, "максимум страниц на рубрику (0 = из конфига)")
+ 	fs.IntVar(&opts.minReviews, "min-reviews", 0, "минимум отзывов (0 = из конфига)")
+ 	return fs, opts
+ }
+ 
+ func usage(w io.Writer) {
+ 	fmt.Fprintln(w, "использование: parser-v2 <run|status|recompute|export> [флаги]")
+-	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric R (можно повторять) -source yandex|2gis|both -max-pages N -min-reviews N")
++	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric R (можно повторять) -niche N -district D (можно повторять) -source yandex|2gis|both -max-pages N -min-reviews N")
++}
++
++// validateSlice проверяет флаги слайса прогона (-niche/-district): ниша и
++// районы должны быть в конфиге, -niche несовместим с -rubric. Ошибка —
++// сообщение в stderr (как у -source) и false → exitUsage.
++func validateSlice(a *app, opts *options, stderr io.Writer) bool {
++	if opts.niche != "" && len(opts.rubric) > 0 {
++		fmt.Fprintln(stderr, "нельзя одновременно -niche и -rubric")
++		usage(stderr)
++		return false
++	}
++	if opts.niche != "" {
++		if _, ok := a.cfg.Niches[opts.niche]; !ok {
++			fmt.Fprintf(stderr, "неизвестная ниша: %s\n", opts.niche)
++			usage(stderr)
++			return false
++		}
++	}
++	for _, d := range opts.district {
++		if !slices.Contains(a.cfg.Districts, d) {
++			fmt.Fprintf(stderr, "неизвестный район: %s\n", d)
++			usage(stderr)
++			return false
++		}
++	}
++	return true
+ }
+diff --git a/parser/v2/internal/cli/run.go b/parser/v2/internal/cli/run.go
+index 411da25..76f389c 100644
+--- a/parser/v2/internal/cli/run.go
++++ b/parser/v2/internal/cli/run.go
+@@ -42,21 +42,21 @@ type pageFetcher func(ctx context.Context, url string, handle func(body string)
+ // newPipeline ставит os.Stderr, тесты подменяют. fetchPage — сеть фаз
+ // list/detail: прод-реализация client.Fetch (newPipeline), тесты
+ // подменяют поле (стаб без сети); runner — см. verify.go.
+ type pipeline struct {
+ 	a          *app
+ 	stderr     io.Writer
+ 	minReviews int
+ 	minRating  float64
+ 	rubricRuns map[string][]string
+ 	fetchPage  pageFetcher
+-	opts       *options // флаги команды run (maxPages/rubric/source/minReviews)
++	opts       *options // флаги команды run (maxPages/rubric/niche/district/source/minReviews)
+ 	// runner — Runner verify-фазы; прод создаётся лениво в verifyRunner
+ 	// (verify.NewRunner, боевые инъекции), тесты подменяют напрямую
+ 	// (инъекция — как pageFetcher; см. verify.go).
+ 	runner *verify.Runner
+ }
+ 
+ // newPipeline собирает конвейер прогона: пороги (а)/(б) вычисляются
+ // один раз (состояние пайплайна, не глобал), память rubricRuns пустая,
+ // fetchPage — прод-сеть (fetch.Client: User-Agent, rate, ретраи Ф4).
+ func newPipeline(a *app, opts *options) *pipeline {
+@@ -106,63 +106,73 @@ func (p *pipeline) recordRubric(source, sourceID, rubric string) {
+ 	for _, r := range p.rubricRuns[key] {
+ 		if r == rubric {
+ 			return
+ 		}
+ 	}
+ 	p.rubricRuns[key] = append(p.rubricRuns[key], rubric)
+ }
+ 
+ // prepareListJobs ставит list-джобы прогона (R6): Яндекс — базовые
+ // (ListJobRef(rubric, "", page)) и районные (ListJobRef(rubric, query,
+-// page), query = rubric+" "+district, по cfg.Districts); 2ГИС — ref
++// page), query = rubric+" "+district, по районам); 2ГИС — ref
+ // "rubric#<page>"; page ≤ maxPages (флаг -max-pages > 0 → он, иначе
+-// cfg.Filters.MaxPages). Рубрики: cfg.Niches (все ниши; порядок имён
+-// ниш сортируется для детерминизма), при непустом флаге -rubric —
+-// только флаги (без сплита по запятой, PARITY §7). Флаг -source
+-// фильтрует источники. Возвращает число вставленных джобов (повторный
+-// вызов — 0: идемпотентность EnqueueJobs).
++// cfg.Filters.MaxPages). Рубрики: при непустом флаге -niche — рубрики
++// этой ниши, иначе при непустом -rubric — только флаги (без сплита по
++// запятой, PARITY §7), иначе все cfg.Niches (порядок имён ниш
++// сортируется для детерминизма). Районы: при непустом -district — только
++// его значения, иначе cfg.Districts. Флаг -source фильтрует источники.
++// Возвращает число вставленных джобов (повторный вызов — 0:
++// идемпотентность EnqueueJobs).
+ func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
+ 	maxPages := p.a.cfg.Filters.MaxPages
+ 	if opts.maxPages > 0 {
+ 		maxPages = opts.maxPages
+ 	}
+-	rubrics := make([]string, 0, len(opts.rubric))
+-	if len(opts.rubric) > 0 {
++	var rubrics []string
++	switch {
++	case opts.niche != "":
++		rubrics = append(rubrics, p.a.cfg.Niches[opts.niche]...)
++	case len(opts.rubric) > 0:
+ 		rubrics = append(rubrics, opts.rubric...)
+-	} else {
++	default:
+ 		names := make([]string, 0, len(p.a.cfg.Niches))
+ 		for name := range p.a.cfg.Niches {
+ 			names = append(names, name)
+ 		}
+ 		sort.Strings(names)
+ 		for _, name := range names {
+ 			rubrics = append(rubrics, p.a.cfg.Niches[name]...)
+ 		}
+ 	}
+ 
++	districts := p.a.cfg.Districts
++	if len(opts.district) > 0 {
++		districts = opts.district
++	}
++
+ 	source := opts.source
+ 	if source == "" {
+ 		source = sourceBoth // дефолт флага; прямая сборка options в тестах
+ 	}
+ 	yandexOn := p.a.cfg.Sources.Yandex && (source == sourceYandex || source == sourceBoth)
+ 	twogisOn := p.a.cfg.Sources.Twogis && (source == source2gis || source == sourceBoth)
+ 
+ 	js := make([]store.Job, 0, len(rubrics)*maxPages)
+ 	for _, rubric := range rubrics {
+ 		for page := 1; page <= maxPages; page++ {
+ 			if yandexOn {
+ 				js = append(js, store.Job{
+ 					Kind: store.KindList, Source: sourceYandex,
+ 					Ref:     yandex.ListJobRef(rubric, "", page),
+ 					Payload: marshalRubric(rubric),
+ 				})
+-				for _, district := range p.a.cfg.Districts {
++				for _, district := range districts {
+ 					js = append(js, store.Job{
+ 						Kind: store.KindList, Source: sourceYandex,
+ 						Ref:     yandex.ListJobRef(rubric, rubric+" "+district, page),
+ 						Payload: marshalRubric(rubric),
+ 					})
+ 				}
+ 			}
+ 			if twogisOn {
+ 				js = append(js, store.Job{
+ 					Kind: store.KindList, Source: source2gis,
+diff --git a/parser/v2/internal/cli/run_test.go b/parser/v2/internal/cli/run_test.go
+index c668ce8..e0861e8 100644
+--- a/parser/v2/internal/cli/run_test.go
++++ b/parser/v2/internal/cli/run_test.go
+@@ -5,20 +5,21 @@
+ // verify пуст; повторный run — новый прогон без дублей (идемпотентность).
+ // Сеть не используется: прод-fetchPage подменяется полем pipeline.
+ package cli
+ 
+ import (
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 
+ 	"evanora/parser/v2/internal/export"
+ 	"evanora/parser/v2/internal/match"
+ 	"evanora/parser/v2/internal/sources/twogis"
+ 	"evanora/parser/v2/internal/sources/yandex"
+ 	"evanora/parser/v2/internal/store"
+ )
+ 
+@@ -315,10 +316,172 @@ func TestCmdRunIdempotent(t *testing.T) {
+ 	if len(leads) != 1 {
+ 		t.Errorf("лидов run2 = %d, хочу 1 (fingerprint UNIQUE — без дублей)", len(leads))
+ 	}
+ 	if done, err := a.st.CountJobs(run2.ID, store.StateDone); err != nil || done != 5 {
+ 		t.Errorf("done run2 = %d err=%v, хочу 5 (3 list + 2 detail)", done, err)
+ 	}
+ 	if failed, err := a.st.CountJobs(run2.ID, store.StateFailed); err != nil || failed != 0 {
+ 		t.Errorf("failed run2 = %d err=%v, хочу 0", failed, err)
+ 	}
+ }
++
++// sliceConfigBody — конфиг-фикстура слайса прогона: две ниши
++// (Кофейни → кофе, Медицина → клиника/узи) и два района. Остальное —
++// минимум, проходящий config.Load (writeFixtures даёт только одну нишу
++// и один район).
++const sliceConfigBody = `city: Тест
++city_slug: test
++yandex_region: "43"
++user_agent: TestAgent/1.0
++score_path: score.yaml
++districts:
++  - Район
++  - Второй
++niches:
++  - name: Кофейни
++    rubrics:
++      - кофе
++  - name: Медицина
++    rubrics:
++      - клиника
++      - узи
++sources:
++  yandex: true
++domains:
++  booking:
++    - book.example
++  socials:
++    - social.example
++  ignore_site:
++    - agg.example
++filters:
++  min_reviews: 1
++  min_rating: 1.0
++  max_pages: 1
++rate:
++  timeout_ms: 5000
++verify:
++  timeout_ms: 12000
++matching:
++  coord_meters: 40
++  name_threshold: 0.8
++storage:
++  db: %s
++  export_dir: %s
++`
++
++// openSliceApp — app на конфиг-фикстуре слайса (score.yaml — общая
++// фикстура пакета testScoreBody).
++func openSliceApp(t *testing.T) *app {
++	t.Helper()
++	dir := t.TempDir()
++	dbPath := filepath.Join(dir, "data", "test.db")
++	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	configPath := filepath.Join(dir, "config.yaml")
++	body := fmt.Sprintf(sliceConfigBody, dbPath, filepath.Join(dir, "out"))
++	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, "score.yaml"), []byte(testScoreBody), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	a, err := openApp(configPath)
++	if err != nil {
++		t.Fatalf("openApp: %v", err)
++	}
++	t.Cleanup(func() { a.st.Close() })
++	return a
++}
++
++// TestPrepareListJobsNicheAndDistrict — флаги слайса: -niche ограничивает
++// рубрики нишей (Медицина: клиника, узи), -district — одним районом
++// (Второй); базовые джобы остаются. Конфиг-фикстура: две ниши, два
++// района, max_pages=1.
++func TestPrepareListJobsNicheAndDistrict(t *testing.T) {
++	a := openSliceApp(t)
++	runID, err := a.st.CreateRun("Тест")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	p := newPipeline(a, &options{})
++
++	n, err := p.prepareListJobs(runID, &options{
++		niche:    "Медицина",
++		district: stringList{"Второй"},
++		source:   sourceYandex,
++		maxPages: 1,
++	})
++	if err != nil {
++		t.Fatalf("prepareListJobs: %v", err)
++	}
++	// 2 рубрики × (1 базовая + 1 районная) = 4.
++	if n != 4 {
++		t.Fatalf("вставлено джобов = %d, хочу 4", n)
++	}
++
++	var refs []string
++	for {
++		j, ok, err := a.st.ClaimNextJob(runID)
++		if err != nil {
++			t.Fatalf("ClaimNextJob: %v", err)
++		}
++		if !ok {
++			break
++		}
++		refs = append(refs, j.Ref)
++	}
++	want := []string{
++		"клиника#1",
++		"клиника@клиника Второй#1",
++		"узи#1",
++		"узи@узи Второй#1",
++	}
++	if !slices.Equal(refs, want) {
++		t.Errorf("refs = %q, хочу %q", refs, want)
++	}
++	for _, ref := range refs {
++		if strings.Contains(ref, "Район") {
++			t.Errorf("в refs есть район «Район»: %q", refs)
++		}
++	}
++}
++
++// TestRunRejectsNicheWithRubric — -niche вместе с -rubric: конфликт
++// флагов, exit 2 и сообщение в stderr (конфиг валиден — openApp прошёл).
++func TestRunRejectsNicheWithRubric(t *testing.T) {
++	configPath, _, _ := writeFixtures(t)
++	code, _, stderr := runCLI("run", "-config", configPath, "-niche", "Кофейни", "-rubric", "кофе")
++	if code != exitUsage {
++		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
++	}
++	if !strings.Contains(stderr, "нельзя одновременно -niche и -rubric") {
++		t.Errorf("в stderr нет сообщения о конфликте: %q", stderr)
++	}
++}
++
++// TestRunRejectsUnknownNiche — -niche не из конфига: exit 2 и
++// «неизвестная ниша» в stderr (конфиг валиден — openApp прошёл).
++func TestRunRejectsUnknownNiche(t *testing.T) {
++	configPath, _, _ := writeFixtures(t)
++	code, _, stderr := runCLI("run", "-config", configPath, "-niche", "Медицина")
++	if code != exitUsage {
++		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
++	}
++	if !strings.Contains(stderr, "неизвестная ниша") {
++		t.Errorf("в stderr нет сообщения о неизвестной нише: %q", stderr)
++	}
++}
++
++// TestRunRejectsUnknownDistrict — -district не из конфига: exit 2 и
++// «неизвестный район» в stderr (конфиг валиден — openApp прошёл).
++func TestRunRejectsUnknownDistrict(t *testing.T) {
++	configPath, _, _ := writeFixtures(t)
++	code, _, stderr := runCLI("run", "-config", configPath, "-district", "Второй")
++	if code != exitUsage {
++		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
++	}
++	if !strings.Contains(stderr, "неизвестный район") {
++		t.Errorf("в stderr нет сообщения о неизвестном районе: %q", stderr)
++	}
++}
+

@@ -82,7 +82,7 @@
 
 ---
 
-***M1 — не закрыт**
+***M1 ✅ закрыт 2026-12-12**
 
 ### M1. Флаги парсера `-niche` и `-district`
 
@@ -99,14 +99,14 @@
 
 **Шаги:**
 
-- [ ] 1. В `run_test.go` добавить тест `TestPrepareListJobsNicheAndDistrict`. Во временном конфиге две ниши (`Кофейни` с рубрикой `кофе`, `Медицина` с `клиника` и `узи`) и два района (`Район`, `Второй`). Собрать `options{niche: "Медицина", district: stringList{"Второй"}, source: "yandex", maxPages: 1}`. Ожидание: 4 list-джоба (2 рубрики × (1 базовая + 1 районная)); среди ref есть `клиника@клиника Второй#1` и `узи@узи Второй#1`; района `Район` нет.
-- [ ] 2. Прогнать `go test ./internal/cli -run TestPrepareListJobsNicheAndDistrict -count=1`. Ожидание: FAIL, поля/флаги ещё не существуют.
-- [ ] 3. Добавить поля и флаги в `cli.go`. Валидацию сделать после `openApp` и только для команды `run`: `-niche` вместе с `-rubric` → сообщение «нельзя одновременно -niche и -rubric» и exit 2; неизвестная ниша → «неизвестная ниша»; неизвестный район → «неизвестный район». Значения ниши брать из `cfg.Niches`, районов из `cfg.Districts`.
-- [ ] 4. В `prepareListJobs` заменить источник рубрик: при непустом `opts.niche` брать `cfg.Niches[opts.niche]`, иначе прежняя логика (`-rubric`, затем все ниши). Районы: при непустом `opts.district` брать его, иначе `cfg.Districts`.
-- [ ] 5. Прогнать тест из шага 1. Ожидание: PASS.
-- [ ] 6. Добавить тесты `TestRunRejectsNicheWithRubric`, `TestRunRejectsUnknownNiche`, `TestRunRejectsUnknownDistrict`: вызов `run` с валидным временным конфигом, ожидание кода 2 и текста ошибки в stderr.
-- [ ] 7. Прогнать `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`. Ожидание: 0 FAIL, пусто.
-- [ ] 8. Коммит: `feat(v2): cli — флаги -niche и -district для слайса прогона`.
+- [x] 1. В `run_test.go` добавить тест `TestPrepareListJobsNicheAndDistrict`. Во временном конфиге две ниши (`Кофейни` с рубрикой `кофе`, `Медицина` с `клиника` и `узи`) и два района (`Район`, `Второй`). Собрать `options{niche: "Медицина", district: stringList{"Второй"}, source: "yandex", maxPages: 1}`. Ожидание: 4 list-джоба (2 рубрики × (1 базовая + 1 районная)); среди ref есть `клиника@клиника Второй#1` и `узи@узи Второй#1`; района `Район` нет.
+- [x] 2. Прогнать `go test ./internal/cli -run TestPrepareListJobsNicheAndDistrict -count=1`. Ожидание: FAIL, поля/флаги ещё не существуют.
+- [x] 3. Добавить поля и флаги в `cli.go`. Валидацию сделать после `openApp` и только для команды `run`: `-niche` вместе с `-rubric` → сообщение «нельзя одновременно -niche и -rubric» и exit 2; неизвестная ниша → «неизвестная ниша»; неизвестный район → «неизвестный район». Значения ниши брать из `cfg.Niches`, районов из `cfg.Districts`.
+- [x] 4. В `prepareListJobs` заменить источник рубрик: при непустом `opts.niche` брать `cfg.Niches[opts.niche]`, иначе прежняя логика (`-rubric`, затем все ниши). Районы: при непустом `opts.district` брать его, иначе `cfg.Districts`.
+- [x] 5. Прогнать тест из шага 1. Ожидание: PASS.
+- [x] 6. Добавить тесты `TestRunRejectsNicheWithRubric`, `TestRunRejectsUnknownNiche`, `TestRunRejectsUnknownDistrict`: вызов `run` с валидным временным конфигом, ожидание кода 2 и текста ошибки в stderr.
+- [x] 7. Прогнать `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`. Ожидание: 0 FAIL, пусто.
+- [x] 8. Коммит: `feat(v2): cli — флаги -niche и -district для слайса прогона`.
 
 **Проверка вехи:** все тесты зелёные; `-niche` без флага не меняет прежнее поведение; экспорт не тронут.
 
