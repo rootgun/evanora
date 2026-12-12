@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -197,10 +198,51 @@ func (t *Telegram) sleep(d time.Duration) {
 	time.Sleep(d)
 }
 
-// redact убирает токен из текста ошибки (URL, эхо ответа).
+// redact убирает токен из текста ошибки (URL, эхо ответа) во всех формах,
+// в которых он может там оказаться: как есть, без крайних пробелов,
+// в экранированном виде (net/url печатает адрес через %q) и в
+// percent-encoding. Пустой токен не редактируется.
 func (t *Telegram) redact(s string) string {
-	if t.Token == "" {
-		return s
+	for _, secret := range t.tokenForms() {
+		s = strings.ReplaceAll(s, secret, "<redacted>")
 	}
-	return strings.ReplaceAll(s, t.Token, "<redacted>")
+	return s
+}
+
+// tokenForms — формы записи токена для редакции. Экранированные формы идут
+// первыми: иначе после замены сырого токена в тексте остались бы escape-
+// последовательности от его управляющих символов (например `\r` из .env).
+func (t *Telegram) tokenForms() []string {
+	token := t.Token
+	if token == "" {
+		return nil
+	}
+	bases := []string{token}
+	if trimmed := strings.TrimSpace(token); trimmed != "" && trimmed != token {
+		bases = append(bases, trimmed)
+	}
+	forms := make([]string, 0, 4*len(bases))
+	for _, base := range bases {
+		forms = append(forms, quotedForm(base), quotedASCIIForm(base))
+	}
+	for _, base := range bases {
+		forms = append(forms, base)
+	}
+	for _, base := range bases {
+		forms = append(forms, url.QueryEscape(base), url.PathEscape(base))
+	}
+	return forms
+}
+
+// quotedForm — токен в записи strconv.Quote без кавычек: так адрес выглядит
+// в тексте ошибки net/url (%q экранирует управляющие символы).
+func quotedForm(s string) string {
+	q := strconv.Quote(s)
+	return q[1 : len(q)-1]
+}
+
+// quotedASCIIForm — то же для формы с \u-экранированием не-ASCII символов.
+func quotedASCIIForm(s string) string {
+	q := strconv.QuoteToASCII(s)
+	return q[1 : len(q)-1]
 }

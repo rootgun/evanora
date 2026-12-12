@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,6 +217,59 @@ func TestTelegramNoRetry400(t *testing.T) {
 	}
 	if len(sleeps) != 0 {
 		t.Errorf("пауз = %d, хочу 0 (400 без повтора)", len(sleeps))
+	}
+}
+
+// TestTelegramParseErrorNoToken — токен с управляющим символом (так выглядит
+// токен из .env с CRLF): URL не разбирается в http.NewRequest, и текст ошибки
+// net/url печатает адрес через %q, то есть с экранированным \r. Ни сырой, ни
+// экранированный токен не должен попасть в ошибку — ни прямо, ни внутри
+// wrapped-ошибки вызывающего.
+func TestTelegramParseErrorNoToken(t *testing.T) {
+	const badToken = "SECRET\rTOKEN"
+	tg := &Telegram{
+		BaseURL: "https://api.telegram.org",
+		Token:   badToken,
+		ChatID:  "12345",
+		HTTP:    &http.Client{Timeout: time.Second},
+		Sleep:   func(time.Duration) {},
+	}
+	zipPath := writeTempFile(t, "leads-test.zip", testZipBytes(t))
+
+	check := func(t *testing.T, name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s: ошибка не вернулась", name)
+		}
+		wrapped := fmt.Errorf("notify: документ не отправлен: %w", err)
+		for _, text := range []string{err.Error(), wrapped.Error()} {
+			if strings.Contains(text, badToken) {
+				t.Errorf("%s: в ошибке сырой токен: %q", name, text)
+			}
+			// net/url печатает адрес через %q: \r превращается в пару символов.
+			if strings.Contains(text, `SECRET\rTOKEN`) {
+				t.Errorf("%s: в ошибке экранированный токен: %q", name, text)
+			}
+			if strings.Contains(text, "api.telegram.org/bot"+badToken) ||
+				strings.Contains(text, `api.telegram.org/botSECRET\rTOKEN`) {
+				t.Errorf("%s: в ошибке URL с токеном: %q", name, text)
+			}
+		}
+		if !strings.Contains(err.Error(), "<redacted>") {
+			t.Errorf("%s: в ошибке нет <redacted>: %q", name, err.Error())
+		}
+	}
+
+	_, errMsg := tg.SendMessage(context.Background(), "тест")
+	check(t, "SendMessage", errMsg)
+	if !strings.Contains(errMsg.Error(), "telegram: sendMessage:") {
+		t.Errorf("SendMessage: сломан префикс ошибки: %q", errMsg.Error())
+	}
+
+	_, errDoc := tg.SendDocument(context.Background(), zipPath, "cap")
+	check(t, "SendDocument", errDoc)
+	if !strings.Contains(errDoc.Error(), "telegram: sendDocument:") {
+		t.Errorf("SendDocument: сломан префикс ошибки: %q", errDoc.Error())
 	}
 }
 
