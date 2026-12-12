@@ -49,7 +49,7 @@ type pipeline struct {
 	minRating  float64
 	rubricRuns map[string][]string
 	fetchPage  pageFetcher
-	opts       *options // флаги команды run (maxPages/rubric/source/minReviews)
+	opts       *options // флаги команды run (maxPages/rubric/niche/district/source/minReviews)
 	// runner — Runner verify-фазы; прод создаётся лениво в verifyRunner
 	// (verify.NewRunner, боевые инъекции), тесты подменяют напрямую
 	// (инъекция — как pageFetcher; см. verify.go).
@@ -113,22 +113,27 @@ func (p *pipeline) recordRubric(source, sourceID, rubric string) {
 
 // prepareListJobs ставит list-джобы прогона (R6): Яндекс — базовые
 // (ListJobRef(rubric, "", page)) и районные (ListJobRef(rubric, query,
-// page), query = rubric+" "+district, по cfg.Districts); 2ГИС — ref
+// page), query = rubric+" "+district, по районам); 2ГИС — ref
 // "rubric#<page>"; page ≤ maxPages (флаг -max-pages > 0 → он, иначе
-// cfg.Filters.MaxPages). Рубрики: cfg.Niches (все ниши; порядок имён
-// ниш сортируется для детерминизма), при непустом флаге -rubric —
-// только флаги (без сплита по запятой, PARITY §7). Флаг -source
-// фильтрует источники. Возвращает число вставленных джобов (повторный
-// вызов — 0: идемпотентность EnqueueJobs).
+// cfg.Filters.MaxPages). Рубрики: при непустом флаге -niche — рубрики
+// этой ниши, иначе при непустом -rubric — только флаги (без сплита по
+// запятой, PARITY §7), иначе все cfg.Niches (порядок имён ниш
+// сортируется для детерминизма). Районы: при непустом -district — только
+// его значения, иначе cfg.Districts. Флаг -source фильтрует источники.
+// Возвращает число вставленных джобов (повторный вызов — 0:
+// идемпотентность EnqueueJobs).
 func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
 	maxPages := p.a.cfg.Filters.MaxPages
 	if opts.maxPages > 0 {
 		maxPages = opts.maxPages
 	}
-	rubrics := make([]string, 0, len(opts.rubric))
-	if len(opts.rubric) > 0 {
+	var rubrics []string
+	switch {
+	case opts.niche != "":
+		rubrics = append(rubrics, p.a.cfg.Niches[opts.niche]...)
+	case len(opts.rubric) > 0:
 		rubrics = append(rubrics, opts.rubric...)
-	} else {
+	default:
 		names := make([]string, 0, len(p.a.cfg.Niches))
 		for name := range p.a.cfg.Niches {
 			names = append(names, name)
@@ -137,6 +142,11 @@ func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
 		for _, name := range names {
 			rubrics = append(rubrics, p.a.cfg.Niches[name]...)
 		}
+	}
+
+	districts := p.a.cfg.Districts
+	if len(opts.district) > 0 {
+		districts = opts.district
 	}
 
 	source := opts.source
@@ -155,7 +165,7 @@ func (p *pipeline) prepareListJobs(runID int64, opts *options) (int, error) {
 					Ref:     yandex.ListJobRef(rubric, "", page),
 					Payload: marshalRubric(rubric),
 				})
-				for _, district := range p.a.cfg.Districts {
+				for _, district := range districts {
 					js = append(js, store.Job{
 						Kind: store.KindList, Source: sourceYandex,
 						Ref:     yandex.ListJobRef(rubric, rubric+" "+district, page),

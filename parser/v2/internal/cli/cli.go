@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,8 @@ type options struct {
 	config     string
 	runID      int
 	rubric     stringList
+	niche      string
+	district   stringList
 	source     string
 	maxPages   int
 	minReviews int
@@ -72,6 +75,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer a.st.Close()
 
+	// Флаги слайса прогона (-niche/-district) проверяются после openApp:
+	// значения сверяются с конфигом, команда — только run.
+	if cmd == "run" && !validateSlice(a, opts, stderr) {
+		return exitUsage
+	}
+
 	switch cmd {
 	case "export":
 		return cmdExport(a, opts, stderr)
@@ -93,6 +102,8 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, *options) {
 	fs.StringVar(&opts.config, "config", "config.yaml", "путь к config.yaml")
 	fs.IntVar(&opts.runID, "run", 0, "run_id (0 = последний прогон)")
 	fs.Var(&opts.rubric, "rubric", "рубрики для обхода; флаг можно повторять")
+	fs.StringVar(&opts.niche, "niche", "", "ниша из конфига (слайс прогона)")
+	fs.Var(&opts.district, "district", "районы из конфига; флаг можно повторять")
 	fs.StringVar(&opts.source, "source", "both", "источник: yandex|2gis|both")
 	fs.IntVar(&opts.maxPages, "max-pages", 0, "максимум страниц на рубрику (0 = из конфига)")
 	fs.IntVar(&opts.minReviews, "min-reviews", 0, "минимум отзывов (0 = из конфига)")
@@ -101,5 +112,31 @@ func newFlagSet(cmd string, stderr io.Writer) (*flag.FlagSet, *options) {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, "использование: parser-v2 <run|status|recompute|export> [флаги]")
-	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric R (можно повторять) -source yandex|2gis|both -max-pages N -min-reviews N")
+	fmt.Fprintln(w, "флаги: -config PATH -run N -rubric R (можно повторять) -niche N -district D (можно повторять) -source yandex|2gis|both -max-pages N -min-reviews N")
+}
+
+// validateSlice проверяет флаги слайса прогона (-niche/-district): ниша и
+// районы должны быть в конфиге, -niche несовместим с -rubric. Ошибка —
+// сообщение в stderr (как у -source) и false → exitUsage.
+func validateSlice(a *app, opts *options, stderr io.Writer) bool {
+	if opts.niche != "" && len(opts.rubric) > 0 {
+		fmt.Fprintln(stderr, "нельзя одновременно -niche и -rubric")
+		usage(stderr)
+		return false
+	}
+	if opts.niche != "" {
+		if _, ok := a.cfg.Niches[opts.niche]; !ok {
+			fmt.Fprintf(stderr, "неизвестная ниша: %s\n", opts.niche)
+			usage(stderr)
+			return false
+		}
+	}
+	for _, d := range opts.district {
+		if !slices.Contains(a.cfg.Districts, d) {
+			fmt.Fprintf(stderr, "неизвестный район: %s\n", d)
+			usage(stderr)
+			return false
+		}
+	}
+	return true
 }

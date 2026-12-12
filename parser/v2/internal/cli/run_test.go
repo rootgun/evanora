@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -320,5 +321,167 @@ func TestCmdRunIdempotent(t *testing.T) {
 	}
 	if failed, err := a.st.CountJobs(run2.ID, store.StateFailed); err != nil || failed != 0 {
 		t.Errorf("failed run2 = %d err=%v, хочу 0", failed, err)
+	}
+}
+
+// sliceConfigBody — конфиг-фикстура слайса прогона: две ниши
+// (Кофейни → кофе, Медицина → клиника/узи) и два района. Остальное —
+// минимум, проходящий config.Load (writeFixtures даёт только одну нишу
+// и один район).
+const sliceConfigBody = `city: Тест
+city_slug: test
+yandex_region: "43"
+user_agent: TestAgent/1.0
+score_path: score.yaml
+districts:
+  - Район
+  - Второй
+niches:
+  - name: Кофейни
+    rubrics:
+      - кофе
+  - name: Медицина
+    rubrics:
+      - клиника
+      - узи
+sources:
+  yandex: true
+domains:
+  booking:
+    - book.example
+  socials:
+    - social.example
+  ignore_site:
+    - agg.example
+filters:
+  min_reviews: 1
+  min_rating: 1.0
+  max_pages: 1
+rate:
+  timeout_ms: 5000
+verify:
+  timeout_ms: 12000
+matching:
+  coord_meters: 40
+  name_threshold: 0.8
+storage:
+  db: %s
+  export_dir: %s
+`
+
+// openSliceApp — app на конфиг-фикстуре слайса (score.yaml — общая
+// фикстура пакета testScoreBody).
+func openSliceApp(t *testing.T) *app {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "data", "test.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config.yaml")
+	body := fmt.Sprintf(sliceConfigBody, dbPath, filepath.Join(dir, "out"))
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "score.yaml"), []byte(testScoreBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := openApp(configPath)
+	if err != nil {
+		t.Fatalf("openApp: %v", err)
+	}
+	t.Cleanup(func() { a.st.Close() })
+	return a
+}
+
+// TestPrepareListJobsNicheAndDistrict — флаги слайса: -niche ограничивает
+// рубрики нишей (Медицина: клиника, узи), -district — одним районом
+// (Второй); базовые джобы остаются. Конфиг-фикстура: две ниши, два
+// района, max_pages=1.
+func TestPrepareListJobsNicheAndDistrict(t *testing.T) {
+	a := openSliceApp(t)
+	runID, err := a.st.CreateRun("Тест")
+	if err != nil {
+		t.Fatalf("CreateRun: %v", err)
+	}
+	p := newPipeline(a, &options{})
+
+	n, err := p.prepareListJobs(runID, &options{
+		niche:    "Медицина",
+		district: stringList{"Второй"},
+		source:   sourceYandex,
+		maxPages: 1,
+	})
+	if err != nil {
+		t.Fatalf("prepareListJobs: %v", err)
+	}
+	// 2 рубрики × (1 базовая + 1 районная) = 4.
+	if n != 4 {
+		t.Fatalf("вставлено джобов = %d, хочу 4", n)
+	}
+
+	var refs []string
+	for {
+		j, ok, err := a.st.ClaimNextJob(runID)
+		if err != nil {
+			t.Fatalf("ClaimNextJob: %v", err)
+		}
+		if !ok {
+			break
+		}
+		refs = append(refs, j.Ref)
+	}
+	want := []string{
+		"клиника#1",
+		"клиника@клиника Второй#1",
+		"узи#1",
+		"узи@узи Второй#1",
+	}
+	if !slices.Equal(refs, want) {
+		t.Errorf("refs = %q, хочу %q", refs, want)
+	}
+	for _, ref := range refs {
+		if strings.Contains(ref, "Район") {
+			t.Errorf("в refs есть район «Район»: %q", refs)
+		}
+	}
+}
+
+// TestRunRejectsNicheWithRubric — -niche вместе с -rubric: конфликт
+// флагов, exit 2 и сообщение в stderr (конфиг валиден — openApp прошёл).
+func TestRunRejectsNicheWithRubric(t *testing.T) {
+	configPath, _, _ := writeFixtures(t)
+	code, _, stderr := runCLI("run", "-config", configPath, "-niche", "Кофейни", "-rubric", "кофе")
+	if code != exitUsage {
+		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
+	}
+	if !strings.Contains(stderr, "нельзя одновременно -niche и -rubric") {
+		t.Errorf("в stderr нет сообщения о конфликте: %q", stderr)
+	}
+}
+
+// TestRunRejectsUnknownNiche — -niche не из конфига: exit 2 и
+// «неизвестная ниша» в stderr (конфиг валиден — openApp прошёл).
+func TestRunRejectsUnknownNiche(t *testing.T) {
+	configPath, _, _ := writeFixtures(t)
+	code, _, stderr := runCLI("run", "-config", configPath, "-niche", "Медицина")
+	if code != exitUsage {
+		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
+	}
+	if !strings.Contains(stderr, "неизвестная ниша") {
+		t.Errorf("в stderr нет сообщения о неизвестной нише: %q", stderr)
+	}
+}
+
+// TestRunRejectsUnknownDistrict — -district не из конфига: exit 2 и
+// «неизвестный район» в stderr (конфиг валиден — openApp прошёл).
+func TestRunRejectsUnknownDistrict(t *testing.T) {
+	configPath, _, _ := writeFixtures(t)
+	code, _, stderr := runCLI("run", "-config", configPath, "-district", "Второй")
+	if code != exitUsage {
+		t.Fatalf("код = %d, ожидалось %d (exitUsage); stderr: %q", code, exitUsage, stderr)
+	}
+	if !strings.Contains(stderr, "неизвестный район") {
+		t.Errorf("в stderr нет сообщения о неизвестном районе: %q", stderr)
 	}
 }
