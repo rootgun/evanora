@@ -9,6 +9,7 @@ package export
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -174,7 +175,7 @@ func suggestedPrompt(l store.Lead, city string) string {
 
 // writeJSONEnc — кодирование без HTML-эскейпов, UTF-8 как в исходных
 // файлах; Encode добавляет «\n» после каждого значения (как в эталоне).
-func writeJSONEnc(w *os.File, v any) error {
+func writeJSONEnc(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	return enc.Encode(v)
@@ -195,32 +196,24 @@ func writeLeadsJSON(path string, leads []store.Lead) error {
 	return writeJSONEnc(f, arr)
 }
 
-// writeLeadsJSONL пишет leads.jsonl: объект на строку.
+// writeLeadsJSONL пишет leads.jsonl в файл: тонкая обёртка над
+// WriteLeadsJSONL (тело — в api.go, байты файла не меняются).
 func writeLeadsJSONL(path string, leads []store.Lead) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	for _, l := range leads {
-		if err := writeJSONEnc(f, toJSONLead(l)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return WriteLeadsJSONL(f, leads)
 }
 
-// writeBriefs пишет site_briefs.jsonl: brief на лид, city — город прогона.
+// writeBriefs пишет site_briefs.jsonl в файл: тонкая обёртка над
+// WriteBriefsJSONL (тело — в api.go, байты файла не меняются).
 func writeBriefs(path string, leads []store.Lead, city string) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	for _, l := range leads {
-		if err := writeJSONEnc(f, toBrief(l, city)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return WriteBriefsJSONL(f, leads, city)
 }

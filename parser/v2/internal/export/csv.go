@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"evanora/parser/v2/internal/store"
@@ -65,35 +64,15 @@ func newCSVWriter(w io.Writer) *csv.Writer {
 	return cw
 }
 
-// writeLeadsCSV пишет лидовый CSV: шапка CSVHeader (24 колонки: 22 v1 +
-// last_review_at, branch_count) и строка на лид (§7).
+// writeLeadsCSV пишет лидовый CSV в файл: тонкая обёртка над WriteLeadsCSV
+// (тело — в api.go, байты файла не меняются).
 func writeLeadsCSV(path string, leads []store.Lead) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-
-	w := newCSVWriter(f)
-	if err := w.Write(CSVHeader); err != nil {
-		return err
-	}
-	for _, l := range leads {
-		rec := []string{
-			l.Name, l.Niche, strings.Join(l.Categories, ", "), l.Address,
-			l.District, l.Phone, strings.Join(l.Socials, ", "),
-			strings.Join(l.Bookings, ", "), fmtF1(l.Rating),
-			strconv.Itoa(l.Reviews), l.Tier, l.Why, b01(l.SiteYandex),
-			b01(l.Site2gis), l.YandexURL, l.TwogisURL, fmtF2(l.Confidence),
-			fmtF1(l.Score), fmtF1(l.Value), l.Kind, fmtF1(l.Solvency),
-			l.SolvencyWhy, timeOrNullStr(l.LastReviewAt), intOrNullStr(l.BranchCount),
-		}
-		if err := w.Write(rec); err != nil {
-			return err
-		}
-	}
-	w.Flush()
-	return w.Error()
+	return WriteLeadsCSV(f, leads)
 }
 
 // writeErrorsCSV пишет errors.csv: BOM U+FEFF перед шапкой (RECON §9),
