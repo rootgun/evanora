@@ -1,0 +1,1555 @@
+ parser/v2/cmd/notifier/main.go             |  41 +++-
+ parser/v2/cmd/notifier/main_test.go        |  42 ++++
+ parser/v2/internal/notify/format.go        | 172 ++++++++++++++
+ parser/v2/internal/notify/format_test.go   | 141 +++++++++++
+ parser/v2/internal/notify/run.go           | 143 +++++++++--
+ parser/v2/internal/notify/run_test.go      | 370 +++++++++++++++++++++++++++++
+ parser/v2/internal/notify/telegram.go      | 206 ++++++++++++++++
+ parser/v2/internal/notify/telegram_test.go | 248 +++++++++++++++++++
+ 8 files changed, 1342 insertions(+), 21 deletions(-)
+---
+11f5f1c feat(v2): notifier ΓÇö Telegram, ╨║╨░╤Ç╤é╨╛╤ç╨║╨╕ ╨╕ ╨░╨╗╨╡╤Ç╤é╤ï
+---
+diff --git a/parser/v2/cmd/notifier/main.go b/parser/v2/cmd/notifier/main.go
+index 78d69de..7c0006a 100644
+--- a/parser/v2/cmd/notifier/main.go
++++ b/parser/v2/cmd/notifier/main.go
+@@ -1,33 +1,60 @@
+-// notifier — доставка лидов в Telegram (веха M3 плана «Доставка лидов в
+-// Telegram»): очередь, выборка и zip-партия. Отправки на этой вехе нет —
+-// запуск без -dry-run завершается ошибкой (M4 добавит Telegram).
++// notifier — доставка лидов в Telegram (вехи M3–M4 плана «Доставка лидов в
++// Telegram»): очередь, выборка, zip-партия и отправка документа с дайджестом
++// в TELEGRAM_CHAT_ID. Секреты — только из env (.env), не из флагов.
+ package main
+ 
+ import (
++	"errors"
+ 	"flag"
+ 	"fmt"
+ 	"os"
+ 
+ 	"evanora/parser/v2/internal/notify"
+ )
+ 
+ func main() {
+ 	configPath := flag.String("config", "config.yaml", "путь к config.yaml")
+ 	statePath := flag.String("state", "state/notifier.db", "путь к notifier.db")
+ 	outDir := flag.String("out", "", "каталог zip (по умолчанию <каталог state>/batches)")
+ 	limit := flag.Int("limit", 3, "сколько лидов в партии")
+-	dryRun := flag.Bool("dry-run", false, "собрать zip, ничего не отправлять")
++	dryRun := flag.Bool("dry-run", false, "собрать zip и напечатать slugs, ничего не отправлять")
+ 	flag.Parse()
+ 
+-	err := notify.Run(notify.Options{
++	tg, err := senderFromEnv(*dryRun, os.Getenv)
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "notifier: %v\n", err)
++		os.Exit(1)
++	}
++
++	opts := notify.Options{
+ 		ConfigPath: *configPath,
+ 		StatePath:  *statePath,
+ 		OutDir:     *outDir,
+ 		Limit:      *limit,
+ 		DryRun:     *dryRun,
+-	})
+-	if err != nil {
++	}
++	if tg != nil {
++		opts.Sender = tg
++	}
++	if err := notify.Run(opts); err != nil {
+ 		fmt.Fprintf(os.Stderr, "notifier: %v\n", err)
+ 		os.Exit(1)
+ 	}
+ }
++
++// senderFromEnv — клиент Telegram из env: без -dry-run обязательны
++// TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID, с -dry-run env не требуются.
++func senderFromEnv(dryRun bool, getenv func(string) string) (*notify.Telegram, error) {
++	if dryRun {
++		return nil, nil
++	}
++	token := getenv("TELEGRAM_BOT_TOKEN")
++	chatID := getenv("TELEGRAM_CHAT_ID")
++	if token == "" {
++		return nil, errors.New("не задан TELEGRAM_BOT_TOKEN (см. .env; проверка без отправки — -dry-run)")
++	}
++	if chatID == "" {
++		return nil, errors.New("не задан TELEGRAM_CHAT_ID (см. .env; проверка без отправки — -dry-run)")
++	}
++	return notify.NewTelegram(token, chatID), nil
++}
+diff --git a/parser/v2/cmd/notifier/main_test.go b/parser/v2/cmd/notifier/main_test.go
+new file mode 100644
+index 0000000..f2dc2f2
+--- /dev/null
++++ b/parser/v2/cmd/notifier/main_test.go
+@@ -0,0 +1,42 @@
++// Тесты main нотификатора (веха M4): без -dry-run нужны
++// TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID, с -dry-run env не требуются.
++package main
++
++import (
++	"strings"
++	"testing"
++)
++
++// TestSenderFromEnv — dry-run не требует env; без dry-run пустые
++// переменные дают ошибку с именем переменной; заполненные — клиент с этими
++// значениями.
++func TestSenderFromEnv(t *testing.T) {
++	env := func(vals map[string]string) func(string) string {
++		return func(key string) string { return vals[key] }
++	}
++
++	if tg, err := senderFromEnv(true, env(nil)); err != nil || tg != nil {
++		t.Errorf("dry-run: tg=%v err=%v, хочу nil, nil", tg, err)
++	}
++
++	_, err := senderFromEnv(false, env(nil))
++	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_BOT_TOKEN") {
++		t.Errorf("без env ошибка про TELEGRAM_BOT_TOKEN, получено: %v", err)
++	}
++
++	_, err = senderFromEnv(false, env(map[string]string{"TELEGRAM_BOT_TOKEN": "TESTTOKEN"}))
++	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_CHAT_ID") {
++		t.Errorf("без chat_id ошибка про TELEGRAM_CHAT_ID, получено: %v", err)
++	}
++
++	tg, err := senderFromEnv(false, env(map[string]string{
++		"TELEGRAM_BOT_TOKEN": "TESTTOKEN",
++		"TELEGRAM_CHAT_ID":   "12345",
++	}))
++	if err != nil {
++		t.Fatalf("senderFromEnv: %v", err)
++	}
++	if tg == nil || tg.Token != "TESTTOKEN" || tg.ChatID != "12345" {
++		t.Errorf("клиент = %+v, хочу token TESTTOKEN и chat_id 12345", tg)
++	}
++}
+diff --git a/parser/v2/internal/notify/format.go b/parser/v2/internal/notify/format.go
+new file mode 100644
+index 0000000..ebc5da5
+--- /dev/null
++++ b/parser/v2/internal/notify/format.go
+@@ -0,0 +1,172 @@
++// HTML-карточка и дайджест (веха M4 плана «Доставка лидов в Telegram»):
++// карточка по образцу TELEGRAM-DELIVERY-DESIGN §7.3, экранирование всех
++// интерполированных строк (R10), строки «осталось N» и алерты §7.6.
++package notify
++
++import (
++	"fmt"
++	"strings"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// lowQueueThreshold — порог «очередь низкая» (§7.2): меньше 3 неотправленных
++// после отправки — в дайджесте строка «осталось N».
++const lowQueueThreshold = 3
++
++// htmlEscaper — экранирование HTML для parse_mode=HTML (включая кавычки:
++// значения href тоже проходят через EscapeHTML).
++var htmlEscaper = strings.NewReplacer(
++	"&", "&amp;",
++	"<", "&lt;",
++	">", "&gt;",
++	`"`, "&quot;",
++	"'", "&#39;",
++)
++
++// EscapeHTML экранирует &, <, > и кавычки: данные лидов могут содержать
++// что угодно, а Telegram разбирает parse_mode=HTML.
++func EscapeHTML(s string) string {
++	return htmlEscaper.Replace(s)
++}
++
++// Card — HTML-карточка лида (образец §7.3): tier · score · имя, ниша и
++// адрес, рейтинг/отзывы/филиалы, телефон, наличие сайта, «почему», имя
++// файла leads/<slug>.json и ссылки на Яндекс/2ГИС при непустых URL.
++func Card(l store.Lead, slug string) string {
++	lines := make([]string, 0, 8)
++
++	title := fmt.Sprintf("%.1f · %s", l.Score, EscapeHTML(l.Name))
++	if l.Tier != "" {
++		title = tierEmoji(l.Tier) + " " + EscapeHTML(l.Tier) + " · " + title
++	}
++	lines = append(lines, title)
++
++	if second := joinNonEmpty(" · ", EscapeHTML(l.Niche), EscapeHTML(l.Address)); second != "" {
++		lines = append(lines, second)
++	}
++
++	rating := fmt.Sprintf("⭐ %.1f · %d %s", l.Rating, l.Reviews, plural(l.Reviews, "отзыв", "отзыва", "отзывов"))
++	if l.BranchCount != nil && *l.BranchCount > 0 {
++		n := *l.BranchCount
++		rating += fmt.Sprintf(" · %d %s", n, plural(n, "филиал", "филиала", "филиалов"))
++	}
++	lines = append(lines, rating)
++
++	if l.Phone != "" {
++		lines = append(lines, "📞 "+EscapeHTML(l.Phone))
++	}
++	if l.SiteYandex || l.Site2gis {
++		lines = append(lines, "🌐 сайт есть")
++	} else {
++		lines = append(lines, "🌐 своего сайта нет")
++	}
++	if l.Why != "" {
++		lines = append(lines, "Почему: "+EscapeHTML(l.Why))
++	}
++	lines = append(lines, "📄 leads/"+EscapeHTML(slug)+".json")
++
++	links := make([]string, 0, 2)
++	if l.YandexURL != "" {
++		links = append(links, `<a href="`+EscapeHTML(l.YandexURL)+`">Яндекс</a>`)
++	}
++	if l.TwogisURL != "" {
++		links = append(links, `<a href="`+EscapeHTML(l.TwogisURL)+`">2ГИС</a>`)
++	}
++	if len(links) > 0 {
++		lines = append(lines, strings.Join(links, " · "))
++	}
++
++	return strings.Join(lines, "\n")
++}
++
++// Digest — текст сообщения: карточки выбранных лидов и служебные строки
++// (упавший прогон, «осталось N»). Строки «прогон не дал новых лидов» и имя
++// архива добавляет run (там известно число новых лидов и путь zip) через
++// внутренний digest с extras.
++func Digest(leads []store.Lead, slugs map[string]string, remaining int, run *store.Run) string {
++	return digest(leads, slugs, remaining, run, digestExtras{})
++}
++
++// digestExtras — служебные строки, которые знает только запуск: ноль новых
++// лидов после завершённого прогона и имя архива.
++type digestExtras struct {
++	noNew   bool
++	archive string
++}
++
++// digest собирает карточки и служебные строки в порядке R10: прогон,
++// новые лиды, очередь, архив.
++func digest(leads []store.Lead, slugs map[string]string, remaining int, run *store.Run, extra digestExtras) string {
++	lines := make([]string, 0, len(leads)+4)
++	for _, l := range leads {
++		slug, ok := slugs[l.Fingerprint]
++		if !ok {
++			slug = Slug(l) // страховка: карточка всегда с именем файла
++		}
++		lines = append(lines, Card(l, slug))
++	}
++	if runFailed(run) {
++		lines = append(lines, "⚠️ последний прогон упал: "+EscapeHTML(run.Error))
++	}
++	if extra.noNew {
++		lines = append(lines, "📉 прогон не дал новых лидов")
++	}
++	if remaining < lowQueueThreshold {
++		lines = append(lines, fmt.Sprintf("В очереди осталось %d", remaining))
++	}
++	if extra.archive != "" {
++		lines = append(lines, "📦 "+EscapeHTML(extra.archive))
++	}
++	return strings.Join(lines, "\n\n")
++}
++
++// Alert — сообщение-алерт: выделенный текст, экранированный HTML.
++func Alert(text string) string {
++	return "⚠️ <b>" + EscapeHTML(text) + "</b>"
++}
++
++// runFailed — последний прогон завершился ошибкой (§7.6): error непустой
++// или статус failed.
++func runFailed(run *store.Run) bool {
++	return run != nil && (run.Error != "" || run.Status == "failed")
++}
++
++// tierEmoji — значок tier: A зелёный, B жёлтый, остальное белое.
++func tierEmoji(tier string) string {
++	switch tier {
++	case "A":
++		return "🟢"
++	case "B":
++		return "🟡"
++	default:
++		return "⚪"
++	}
++}
++
++// plural — русская форма слова по числу (1 отзыв, 2 отзыва, 5 отзывов;
++// 11–14 — всегда «много»).
++func plural(n int, one, few, many string) string {
++	if n%100 >= 11 && n%100 <= 14 {
++		return many
++	}
++	switch n % 10 {
++	case 1:
++		return one
++	case 2, 3, 4:
++		return few
++	default:
++		return many
++	}
++}
++
++// joinNonEmpty склеивает непустые части через sep.
++func joinNonEmpty(sep string, parts ...string) string {
++	nonEmpty := make([]string, 0, len(parts))
++	for _, p := range parts {
++		if p != "" {
++			nonEmpty = append(nonEmpty, p)
++		}
++	}
++	return strings.Join(nonEmpty, sep)
++}
+diff --git a/parser/v2/internal/notify/format_test.go b/parser/v2/internal/notify/format_test.go
+new file mode 100644
+index 0000000..783357a
+--- /dev/null
++++ b/parser/v2/internal/notify/format_test.go
+@@ -0,0 +1,141 @@
++// Тесты HTML-карточки и дайджеста (веха M4 плана «Доставка лидов в
++// Telegram»): экранирование HTML (R10), имя файла leads/<slug>.json,
++// телефон/рейтинг/отзывы, ссылки только при непустом URL, строка
++// «осталось N» и алерт.
++package notify
++
++import (
++	"strings"
++	"testing"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// testCardLead — лид из образца §7.3.
++func testCardLead() store.Lead {
++	branches := 1
++	return store.Lead{
++		ID: 11, Kind: "single", Name: "Барбершоп «Тип-Топ»",
++		Niche: "Красота и уход", Address: "Казань, ул. Баумана, 12",
++		Phone: "+7 999 123-45-67", Rating: 4.9, Reviews: 127,
++		Tier: "A", Score: 63.1, Value: 63.1, Solvency: 63.1,
++		Why:      "отзывов много, рейтинг высокий, сайта нет",
++		HasPhone: true, Fingerprint: "7f3a2b1c9d8e7f6a", BranchCount: &branches,
++	}
++}
++
++// TestCardContainsFields — карточка: имя файла leads/<slug>.json обязательна,
++// телефон, рейтинг, число отзывов, ссылки на Яндекс/2ГИС.
++func TestCardContainsFields(t *testing.T) {
++	l := testCardLead()
++	l.YandexURL = "https://yandex.ru/maps/org/1"
++	l.TwogisURL = "https://2gis.ru/kazan/firm/2"
++
++	card := Card(l, Slug(l))
++	wantParts := []string{
++		"leads/" + Slug(l) + ".json",
++		"+7 999 123-45-67",
++		"4.9",
++		"127 отзывов",
++		"1 филиал",
++		"Яндекс",
++		"2ГИС",
++		"https://yandex.ru/maps/org/1",
++		"https://2gis.ru/kazan/firm/2",
++		"своего сайта нет",
++	}
++	for _, part := range wantParts {
++		if !strings.Contains(card, part) {
++			t.Errorf("карточка не содержит %q:\n%s", part, card)
++		}
++	}
++}
++
++// TestCardEscapesHTML — имя и «почему» с <, >, & экранируются, сырых тегов
++// в карточке нет (parse_mode=HTML).
++func TestCardEscapesHTML(t *testing.T) {
++	l := testCardLead()
++	l.Name = `Бар <b>Тип & Топ</b>`
++	l.Why = "сайт <нет> & рейтинг > 4"
++
++	card := Card(l, "bar-7f3a2b1c")
++	if strings.Contains(card, "<b>") {
++		t.Errorf("в карточке сырой тег <b>:\n%s", card)
++	}
++	for _, escaped := range []string{"&lt;b&gt;", "&amp;", "&lt;нет&gt;", "&gt;"} {
++		if !strings.Contains(card, escaped) {
++			t.Errorf("карточка не содержит экранированное %q:\n%s", escaped, card)
++		}
++	}
++}
++
++// TestCardLinksOnlyWhenURL — пустые URL не дают ссылок; при непустом URL
++// ссылка HTML с подписью.
++func TestCardLinksOnlyWhenURL(t *testing.T) {
++	card := Card(testCardLead(), "bar-7f3a2b1c")
++	if strings.Contains(card, "<a href") {
++		t.Errorf("в карточке ссылка при пустых URL:\n%s", card)
++	}
++
++	l := testCardLead()
++	l.TwogisURL = "https://2gis.ru/kazan/firm/2"
++	card = Card(l, "bar-7f3a2b1c")
++	if strings.Contains(card, ">Яндекс<") {
++		t.Errorf("ссылка «Яндекс» при пустом URL:\n%s", card)
++	}
++	if !strings.Contains(card, `>2ГИС<`) {
++		t.Errorf("нет ссылки «2ГИС» при непустом URL:\n%s", card)
++	}
++}
++
++// TestDigestRemaining — 1–2 лида: карточки и строка «осталось N» (§7.6).
++func TestDigestRemaining(t *testing.T) {
++	leads := []store.Lead{
++		testCardLead(),
++		{ID: 12, Name: "Стоматология", Niche: "Медицина", Phone: "+7 843 200-00-00",
++			Rating: 4.7, Reviews: 2, Tier: "B", Score: 58.4, Fingerprint: "aaaaaaaaaaaaaaa2"},
++	}
++	slugs := map[string]string{
++		leads[0].Fingerprint: Slug(leads[0]),
++		leads[1].Fingerprint: Slug(leads[1]),
++	}
++	digest := Digest(leads, slugs, 0, &store.Run{ID: 7, Status: "finished"})
++	for _, l := range leads {
++		if !strings.Contains(digest, "leads/"+Slug(l)+".json") {
++			t.Errorf("дайджест без карточки %q:\n%s", l.Name, digest)
++		}
++	}
++	if !strings.Contains(digest, "осталось 0") {
++		t.Errorf("в дайджесте нет строки «осталось 0»:\n%s", digest)
++	}
++}
++
++// TestDigestFailedRun — упавший прогон: строка «последний прогон упал:
++// <error>», ошибка экранирована.
++func TestDigestFailedRun(t *testing.T) {
++	run := &store.Run{ID: 7, Status: "finished", Error: "таймаут <2h> & 500"}
++	digest := Digest(nil, nil, 5, run)
++	if !strings.Contains(digest, "последний прогон упал") {
++		t.Errorf("в дайджесте нет строки про упавший прогон:\n%s", digest)
++	}
++	if strings.Contains(digest, "<2h>") {
++		t.Errorf("ошибка прогона не экранирована:\n%s", digest)
++	}
++	if !strings.Contains(digest, "&lt;2h&gt; &amp; 500") {
++		t.Errorf("в дайджесте нет экранированной ошибки:\n%s", digest)
++	}
++}
++
++// TestAlert — алерт не пустой, текст экранирован, разметка HTML.
++func TestAlert(t *testing.T) {
++	got := Alert("очередь <пуста>")
++	if got == "" {
++		t.Fatal("Alert вернул пустую строку")
++	}
++	if strings.Contains(got, "<пуста>") {
++		t.Errorf("текст алерта не экранирован: %q", got)
++	}
++	if !strings.Contains(got, "&lt;пуста&gt;") {
++		t.Errorf("алерт без экранированного текста: %q", got)
++	}
++}
+diff --git a/parser/v2/internal/notify/run.go b/parser/v2/internal/notify/run.go
+index a1a1521..d266fc4 100644
+--- a/parser/v2/internal/notify/run.go
++++ b/parser/v2/internal/notify/run.go
+@@ -1,55 +1,61 @@
+-// Запуск нотификатора (веха M3 плана «Доставка лидов в Telegram»):
+-// конфиг → read-only очередь → notifier.db → выборка → zip. Отправки в
+-// Telegram на этой вехе нет (M4); без -dry-run запуск завершается ошибкой,
+-// чтобы не создавать впечатление доставки.
++// Запуск нотификатора (вехи M3–M4 плана «Доставка лидов в Telegram»):
++// конфиг → read-only очередь → notifier.db → выборка → zip → Telegram.
++// Порядок §7.4: документ, затем сообщение; sent помечается только после
++// успеха обоих. При сбое лид не помечается — следующий запуск повторит.
+ package notify
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"fmt"
+ 	"path/filepath"
+ 	"time"
+ 
+ 	"evanora/parser/v2/internal/config"
+ 	"evanora/parser/v2/internal/store"
+ )
+ 
+ // candidateLimit — сколько верхушки очереди читать (план M3, шаг 9:
+ // NotifyCandidates(500)); remaining считается по этому срезу (R7).
+ const candidateLimit = 500
+ 
+ // defaultLimit — размер партии по умолчанию (три лида, §7.2).
+ const defaultLimit = 3
+ 
+-// Options — параметры запуска нотификатора.
++// runFinished — статус завершённого прогона в runs (store.Run.Status).
++const runFinished = "finished"
++
++// Options — параметры запуска нотификатора. Sender обязателен без DryRun:
++// в dry-run отправка не выполняется и Sender равен nil.
+ type Options struct {
+ 	ConfigPath string
+ 	StatePath  string
+ 	OutDir     string
+ 	Limit      int
+ 	DryRun     bool
++	Sender     Sender
+ 	Now        func() time.Time
+ }
+ 
+-// Run — один запуск нотификатора: собрать zip-партию из неотправленных
+-// лидов. При DryRun zip собирается в OutDir и печатается путь со slug'ами;
+-// notifier.db не меняется. Без DryRun на вехе M3 — ошибка (отправка в M4).
++// Run — один запуск нотификатора: собрать zip-партию, отправить документ и
++// сообщение в Telegram, отметить лидов sent. При DryRun zip собирается в
++// OutDir и печатается путь со slug'ами; notifier.db не меняется.
+ func Run(opts Options) error {
+ 	if opts.ConfigPath == "" {
+ 		return errors.New("notify: не задан путь к конфигу")
+ 	}
+ 	if opts.StatePath == "" {
+ 		return errors.New("notify: не задан путь к notifier.db")
+ 	}
+-	if !opts.DryRun {
+-		return errors.New("notify: отправка в Telegram появится в вехе M4; используйте -dry-run")
++	if !opts.DryRun && opts.Sender == nil {
++		return errors.New("notify: не задан отправитель Telegram (без -dry-run нужен Sender)")
+ 	}
+ 	now := time.Now
+ 	if opts.Now != nil {
+ 		now = opts.Now
+ 	}
+ 	if opts.Limit <= 0 {
+ 		opts.Limit = defaultLimit
+ 	}
+ 	if opts.OutDir == "" {
+ 		opts.OutDir = filepath.Join(filepath.Dir(opts.StatePath), "batches")
+@@ -65,35 +71,144 @@ func Run(opts Options) error {
+ 		return fmt.Errorf("notify: БД парсера: %w", err)
+ 	}
+ 	defer db.Close()
+ 
+ 	state, err := OpenState(opts.StatePath)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer state.Close()
+ 
+-	run, _, err := db.LastRun()
++	run, found, err := db.LastRun()
+ 	if err != nil {
+ 		return fmt.Errorf("notify: последний прогон: %w", err)
+ 	}
+ 	candidates, err := db.NotifyCandidates(candidateLimit)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	sent, err := state.SentSet()
+ 	if err != nil {
+ 		return err
+ 	}
+ 	picked := Pick(candidates, sent, opts.Limit)
++	remaining := len(candidates) - len(picked)
++
++	// Коллизия slug — ошибка сборки до записи файлов и отправок (m3-minor-2).
++	if err := ensureUniqueSlugs(picked); err != nil {
++		return err
++	}
++
++	if opts.DryRun {
++		batch, err := BuildBatch(opts.OutDir, picked, remaining, run, cfg.City, now())
++		if err != nil {
++			return err
++		}
++		fmt.Printf("dry-run: zip %s\n", batch.ZipPath)
++		for _, l := range picked {
++			fmt.Printf("  %s\n", batch.Slugs[l.Fingerprint])
++		}
++		return nil
++	}
++
++	// Прогонов ещё не было — алерт (R8): даже если очередь не пуста.
++	if !found {
++		return sendAlert(opts.Sender, "парсер ещё не запускался")
++	}
+ 
+-	batch, err := BuildBatch(opts.OutDir, picked, len(candidates)-len(picked), run, cfg.City, now())
++	// Новые лиды после старта последнего прогона (§7.6).
++	var newLeads int
++	if runFinishedClean(run) {
++		newLeads, err = db.CountLeadsCreatedAfter(run.StartedAt)
++		if err != nil {
++			return fmt.Errorf("notify: новые лиды: %w", err)
++		}
++	}
++
++	// Очередь пуста — одно сообщение-алерт, без пустого дайджеста (§7.6).
++	if len(picked) == 0 {
++		return sendAlert(opts.Sender, emptyQueueText(run, newLeads))
++	}
++
++	batch, err := BuildBatch(opts.OutDir, picked, remaining, run, cfg.City, now())
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	fmt.Printf("dry-run: zip %s\n", batch.ZipPath)
++	// §7.4: сначала документ, затем сообщение.
++	caption := fmt.Sprintf("Лиды: %d", len(picked))
++	documentID, err := opts.Sender.SendDocument(context.Background(), batch.ZipPath, caption)
++	if err != nil {
++		return fmt.Errorf("notify: документ не отправлен: %w", err)
++	}
++	text := digest(picked, batch.Slugs, remaining, run, digestExtras{
++		noNew:   runFinishedClean(run) && newLeads == 0,
++		archive: filepath.Base(batch.ZipPath),
++	})
++	messageID, err := opts.Sender.SendMessage(context.Background(), text)
++	if err != nil {
++		return fmt.Errorf("notify: сообщение не отправлено: %w", err)
++	}
++
++	// Оба шага прошли — только теперь отмечаем отправку.
++	at := now()
++	entries := make([]Sent, 0, len(picked))
+ 	for _, l := range picked {
+-		fmt.Printf("  %s\n", batch.Slugs[l.Fingerprint])
++		entries = append(entries, Sent{
++			Fingerprint: l.Fingerprint,
++			LeadID:      l.ID,
++			BatchID:     batch.ID,
++			SentAt:      at,
++			MessageID:   messageID,
++			DocumentID:  documentID,
++		})
++	}
++	if err := state.MarkSent(entries); err != nil {
++		return err
++	}
++	return nil
++}
++
++// sendAlert отправляет сообщение-алерт в Telegram.
++func sendAlert(s Sender, text string) error {
++	if _, err := s.SendMessage(context.Background(), Alert(text)); err != nil {
++		return fmt.Errorf("notify: алерт не отправлен: %w", err)
++	}
++	return nil
++}
++
++// emptyQueueText — причина пустой очереди для алерта (§7.6): упавший
++// прогон, ноль новых лидов или обычная пустая очередь.
++func emptyQueueText(run *store.Run, newLeads int) string {
++	switch {
++	case runFailed(run):
++		return "последний прогон упал: " + run.Error
++	case runFinishedClean(run) && newLeads == 0:
++		return "прогон не дал новых лидов"
++	default:
++		return "очередь пуста: неотправленных подходящих лидов нет"
++	}
++}
++
++// runFinishedClean — последний прогон завершён без ошибки.
++func runFinishedClean(run *store.Run) bool {
++	return run != nil && run.Status == runFinished && run.Error == ""
++}
++
++// ensureUniqueSlugs — страховка от коллизии slug (m3-minor-2): Slug берёт
++// первые 8 hex fingerprint, у двух лидов с одинаковым именем и префиксом
++// fingerprint совпало бы имя leads/<slug>.json, и zip молча потерял бы
++// карточку. Выбрана ошибка сборки: суффикс-2 пришлось бы проводить через
++// batch.go (вне вехи M4) и через Batch.Slugs, иначе карточка ссылалась бы
++// на несуществующий файл. Повтор на следующем запуске — пока данные не
++// исправлены.
++func ensureUniqueSlugs(leads []store.Lead) error {
++	used := make(map[string]string, len(leads))
++	for _, l := range leads {
++		slug := Slug(l)
++		if fp, ok := used[slug]; ok {
++			return fmt.Errorf("notify: коллизия slug %q у лидов %s и %s", slug, fp, l.Fingerprint)
++		}
++		used[slug] = l.Fingerprint
+ 	}
+ 	return nil
+ }
+diff --git a/parser/v2/internal/notify/run_test.go b/parser/v2/internal/notify/run_test.go
+index 6bbf815..59d72eb 100644
+--- a/parser/v2/internal/notify/run_test.go
++++ b/parser/v2/internal/notify/run_test.go
+@@ -1,20 +1,24 @@
+ // Тесты запуска нотификатора (веха M3 плана «Доставка лидов в Telegram»):
+ // dry-run собирает zip, но ничего не пишет в notifier.db. Только временные
+ // конфиг и БД (t.TempDir()).
+ package notify
+ 
+ import (
++	"context"
++	"database/sql"
++	"errors"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+ 	"evanora/parser/v2/internal/store"
+ )
+ 
+ // notifyConfigBody — минимальный валидный config.yaml (как в cli-тестах);
+ // пути db/export_dir подставляются абсолютными.
+ const notifyConfigBody = `city: Тест
+ city_slug: test
+@@ -154,10 +158,376 @@ func assertNoSent(t *testing.T, statePath string) {
+ 	}
+ 	defer st.Close()
+ 	sent, err := st.SentSet()
+ 	if err != nil {
+ 		t.Fatalf("SentSet: %v", err)
+ 	}
+ 	if len(sent) != 0 {
+ 		t.Errorf("в notifier.db %d записей sent, хочу 0", len(sent))
+ 	}
+ }
++
++// fakeSender — фейковый Sender: считает вызовы и порядок document/message,
++// ошибки задаются полями docErr/msgErr.
++type fakeSender struct {
++	mu        sync.Mutex
++	calls     []string
++	messages  []string
++	documents []string
++	docErr    error
++	msgErr    error
++	nextID    int64
++}
++
++func (f *fakeSender) SendDocument(ctx context.Context, path, caption string) (int64, error) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.calls = append(f.calls, "document")
++	if f.docErr != nil {
++		return 0, f.docErr
++	}
++	f.documents = append(f.documents, path)
++	f.nextID++
++	return f.nextID, nil
++}
++
++func (f *fakeSender) SendMessage(ctx context.Context, text string) (int64, error) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.calls = append(f.calls, "message")
++	if f.msgErr != nil {
++		return 0, f.msgErr
++	}
++	f.messages = append(f.messages, text)
++	f.nextID++
++	return f.nextID, nil
++}
++
++func (f *fakeSender) snapshot() (calls []string, messages, documents []string) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	return append([]string(nil), f.calls...), append([]string(nil), f.messages...), append([]string(nil), f.documents...)
++}
++
++// notifyFixture — временные конфиг, БД парсера и пути нотификатора.
++type notifyFixture struct {
++	dbPath     string
++	configPath string
++	statePath  string
++	outDir     string
++}
++
++func newNotifyFixture(t *testing.T) *notifyFixture {
++	t.Helper()
++	dir := t.TempDir()
++	f := &notifyFixture{
++		dbPath:     filepath.Join(dir, "data", "parser.db"),
++		configPath: filepath.Join(dir, "config.yaml"),
++		statePath:  filepath.Join(dir, "state", "notifier.db"),
++		outDir:     filepath.Join(dir, "batches"),
++	}
++	if err := os.MkdirAll(filepath.Dir(f.dbPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	body := fmt.Sprintf(notifyConfigBody, f.dbPath, filepath.Join(dir, "out"))
++	if err := os.WriteFile(f.configPath, []byte(body), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	return f
++}
++
++// options — параметры реального запуска (не dry-run) с заданным Sender.
++func (f *notifyFixture) options(sender Sender) Options {
++	return Options{
++		ConfigPath: f.configPath,
++		StatePath:  f.statePath,
++		OutDir:     f.outDir,
++		Limit:      3,
++		Sender:     sender,
++		Now:        func() time.Time { return time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC) },
++	}
++}
++
++// writeLeads вставляет лидов в БД парсера.
++func (f *notifyFixture) writeLeads(t *testing.T, leads []store.Lead) {
++	t.Helper()
++	s, err := store.Open(f.dbPath)
++	if err != nil {
++		t.Fatalf("store.Open: %v", err)
++	}
++	defer s.Close()
++	for _, l := range leads {
++		if err := s.UpsertLead(l); err != nil {
++			t.Fatalf("UpsertLead %d: %v", l.ID, err)
++		}
++	}
++}
++
++// writeRun создаёт и закрывает прогон; errMsg пуст при успехе.
++func (f *notifyFixture) writeRun(t *testing.T, errMsg string) {
++	t.Helper()
++	s, err := store.Open(f.dbPath)
++	if err != nil {
++		t.Fatalf("store.Open: %v", err)
++	}
++	defer s.Close()
++	id, err := s.CreateRun("Тест")
++	if err != nil {
++		t.Fatalf("CreateRun: %v", err)
++	}
++	if err := s.FinishRun(id, errMsg); err != nil {
++		t.Fatalf("FinishRun: %v", err)
++	}
++}
++
++// readSent — записи sent из notifier.db.
++func readSent(t *testing.T, statePath string) []Sent {
++	t.Helper()
++	st, err := OpenState(statePath)
++	if err != nil {
++		t.Fatalf("OpenState: %v", err)
++	}
++	defer st.Close()
++	rows, err := st.db.Query(`SELECT fingerprint, lead_id, batch_id, sent_at, message_id, document_id FROM sent ORDER BY fingerprint`)
++	if err != nil {
++		t.Fatalf("SELECT sent: %v", err)
++	}
++	defer rows.Close()
++	var out []Sent
++	for rows.Next() {
++		var e Sent
++		var sentAt string
++		var msgID, docID sql.NullInt64
++		if err := rows.Scan(&e.Fingerprint, &e.LeadID, &e.BatchID, &sentAt, &msgID, &docID); err != nil {
++			t.Fatalf("scan sent: %v", err)
++		}
++		if e.SentAt, err = time.Parse(time.RFC3339, sentAt); err != nil {
++			t.Fatalf("sent_at %q: %v", sentAt, err)
++		}
++		e.MessageID = msgID.Int64
++		e.DocumentID = docID.Int64
++		out = append(out, e)
++	}
++	if err := rows.Err(); err != nil {
++		t.Fatalf("rows: %v", err)
++	}
++	return out
++}
++
++// testRunLeads — четыре подходящих лида (tier A/B, телефон, без сайта),
++// созданные до последнего прогона.
++func testRunLeads() []store.Lead {
++	created := time.Now().Add(-48 * time.Hour)
++	return []store.Lead{
++		{ID: 1, RunID: 1, Kind: "single", Name: "Барбершоп «Тип-Топ»", Niche: "Красота",
++			Phone: "+7 999 123-45-67", Tier: "A", Score: 90, Value: 90, Solvency: 90,
++			HasPhone: true, Fingerprint: "aaaaaaaaaaaaaaa1", CreatedAt: created},
++		{ID: 2, RunID: 1, Kind: "single", Name: "Кофейня", Niche: "Кофейни",
++			Phone: "+7 843 200-00-01", Tier: "A", Score: 89, Value: 89, Solvency: 89,
++			HasPhone: true, Fingerprint: "bbbbbbbbbbbbbbb2", CreatedAt: created},
++		{ID: 3, RunID: 1, Kind: "single", Name: "Стоматология", Niche: "Медицина",
++			Phone: "+7 843 200-00-02", Tier: "B", Score: 88, Value: 88, Solvency: 88,
++			HasPhone: true, Fingerprint: "ccccccccccccccc3", CreatedAt: created},
++		{ID: 4, RunID: 1, Kind: "single", Name: "Ремонт квартир", Niche: "Ремонт",
++			Phone: "+7 843 200-00-03", Tier: "B", Score: 87, Value: 87, Solvency: 87,
++			HasPhone: true, Fingerprint: "ddddddddddddddd4", CreatedAt: created},
++	}
++}
++
++// TestRunMarksSentOnlyAfterBoth — успешная отправка: сначала документ, потом
++// сообщение; только после обоих лид помечается sent с id сообщения и
++// документа; в сообщении — карточки с именами файлов, строка про новые лиды
++// и «осталось N».
++func TestRunMarksSentOnlyAfterBoth(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeLeads(t, testRunLeads())
++	f.writeRun(t, "")
++
++	sender := &fakeSender{}
++	if err := Run(f.options(sender)); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++
++	calls, messages, documents := sender.snapshot()
++	if len(calls) != 2 || calls[0] != "document" || calls[1] != "message" {
++		t.Fatalf("порядок вызовов = %v, хочу [document message]", calls)
++	}
++	if len(documents) != 1 {
++		t.Errorf("документов = %d, хочу 1", len(documents))
++	}
++	if len(messages) != 1 {
++		t.Fatalf("сообщений = %d, хочу 1", len(messages))
++	}
++	text := messages[0]
++	for _, part := range []string{"leads/", "осталось 1", "прогон не дал новых лидов", "📦 leads-"} {
++		if !strings.Contains(text, part) {
++			t.Errorf("в сообщении нет %q:\n%s", part, text)
++		}
++	}
++
++	entries := readSent(t, f.statePath)
++	if len(entries) != 3 {
++		t.Fatalf("sent = %d записей, хочу 3", len(entries))
++	}
++	for _, e := range entries {
++		if e.MessageID == 0 || e.DocumentID == 0 {
++			t.Errorf("sent %s: message_id=%d document_id=%d, хочу оба непустыми", e.Fingerprint, e.MessageID, e.DocumentID)
++		}
++		if e.BatchID == "" {
++			t.Errorf("sent %s: пустой batch_id", e.Fingerprint)
++		}
++	}
++}
++
++// TestRunPartialSendDoesNotMark — документ ушёл, сообщение упало: ошибка,
++// sent пуст (следующий запуск повторит).
++func TestRunPartialSendDoesNotMark(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeLeads(t, testRunLeads()[:2])
++	f.writeRun(t, "")
++
++	sender := &fakeSender{msgErr: errors.New("telegram: сообщение не ушло")}
++	err := Run(f.options(sender))
++	if err == nil {
++		t.Fatal("Run: ошибка отправки сообщения не вернулась")
++	}
++	if !strings.Contains(err.Error(), "сообщение") {
++		t.Errorf("ошибка без пометки о сообщении: %v", err)
++	}
++	calls, messages, documents := sender.snapshot()
++	if len(documents) != 1 || len(calls) != 2 || calls[1] != "message" {
++		t.Errorf("вызовы = %v (документов %d, сообщений %d), хочу документ и попытку сообщения", calls, len(documents), len(messages))
++	}
++	assertNoSent(t, f.statePath)
++}
++
++// TestRunEmptyQueueSendsAlert — 0 кандидатов: одно сообщение-алерт, без
++// пустого дайджеста, sent пуст.
++func TestRunEmptyQueueSendsAlert(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeRun(t, "")
++
++	sender := &fakeSender{}
++	if err := Run(f.options(sender)); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++	calls, messages, documents := sender.snapshot()
++	if len(calls) != 1 || calls[0] != "message" {
++		t.Fatalf("вызовы = %v, хочу только message", calls)
++	}
++	if len(documents) != 0 {
++		t.Errorf("документов = %d, хочу 0 (пустой zip не шлём)", len(documents))
++	}
++	if len(messages) != 1 || !strings.HasPrefix(messages[0], "⚠️") {
++		t.Fatalf("сообщения = %v, хочу один алерт", messages)
++	}
++	if !strings.Contains(messages[0], "прогон не дал новых лидов") {
++		t.Errorf("алерт без причины пустой очереди:\n%s", messages[0])
++	}
++	assertNoSent(t, f.statePath)
++}
++
++// TestRunNoRunSendsAlert — прогонов ещё не было: алерт «парсер ещё не
++// запускался», даже если в очереди есть лиды (R8).
++func TestRunNoRunSendsAlert(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeLeads(t, testRunLeads()[:1])
++
++	sender := &fakeSender{}
++	if err := Run(f.options(sender)); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++	calls, messages, documents := sender.snapshot()
++	if len(documents) != 0 {
++		t.Errorf("документов = %d, хочу 0", len(documents))
++	}
++	if len(calls) != 1 || len(messages) != 1 {
++		t.Fatalf("вызовы = %v, сообщения = %v, хочу один алерт", calls, messages)
++	}
++	if !strings.Contains(messages[0], "парсер ещё не запускался") {
++		t.Errorf("алерт без текста про отсутствие прогонов:\n%s", messages[0])
++	}
++	assertNoSent(t, f.statePath)
++}
++
++// TestRunLowQueueAddsLine — 1–2 лида: дайджест с карточками и строкой
++// «осталось N» (после отправки очередь пуста), без второго алерта.
++func TestRunLowQueueAddsLine(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeLeads(t, testRunLeads()[:2])
++	f.writeRun(t, "")
++
++	sender := &fakeSender{}
++	if err := Run(f.options(sender)); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++	_, messages, _ := sender.snapshot()
++	if len(messages) != 1 {
++		t.Fatalf("сообщений = %d, хочу 1 дайджест", len(messages))
++	}
++	text := messages[0]
++	if !strings.Contains(text, "осталось 0") {
++		t.Errorf("в дайджесте нет строки «осталось 0»:\n%s", text)
++	}
++	if !strings.Contains(text, "leads/") {
++		t.Errorf("в дайджесте нет карточек с именами файлов:\n%s", text)
++	}
++	if len(readSent(t, f.statePath)) != 2 {
++		t.Errorf("sent = %d записей, хочу 2", len(readSent(t, f.statePath)))
++	}
++}
++
++// TestRunFailedRunAlertInDigest — последний прогон упал: строка в дайджесте
++// «последний прогон упал: <error>».
++func TestRunFailedRunAlertInDigest(t *testing.T) {
++	f := newNotifyFixture(t)
++	f.writeLeads(t, testRunLeads()[:1])
++	f.writeRun(t, "источник недоступен")
++
++	sender := &fakeSender{}
++	if err := Run(f.options(sender)); err != nil {
++		t.Fatalf("Run: %v", err)
++	}
++	_, messages, _ := sender.snapshot()
++	if len(messages) != 1 {
++		t.Fatalf("сообщений = %d, хочу 1", len(messages))
++	}
++	if !strings.Contains(messages[0], "последний прогон упал: источник недоступен") {
++		t.Errorf("в дайджесте нет строки про упавший прогон:\n%s", messages[0])
++	}
++}
++
++// TestRunSlugCollisionFails — два лида с одинаковым именем и одинаковыми
++// первыми 8 hex fingerprint: сборка останавливается ошибкой, ничего не
++// отправляется и не помечается (страховка m3-minor-2).
++func TestRunSlugCollisionFails(t *testing.T) {
++	f := newNotifyFixture(t)
++	created := time.Now().Add(-48 * time.Hour)
++	f.writeLeads(t, []store.Lead{
++		{ID: 1, Kind: "single", Name: "Кофейня", Niche: "Кофейни", Phone: "+7 843 200-00-01",
++			Tier: "A", Score: 90, HasPhone: true, Fingerprint: "aaaaaaaa0001", CreatedAt: created},
++		{ID: 2, Kind: "single", Name: "Кофейня", Niche: "Кофейни", Phone: "+7 843 200-00-02",
++			Tier: "B", Score: 80, HasPhone: true, Fingerprint: "aaaaaaaa0002", CreatedAt: created},
++	})
++	f.writeRun(t, "")
++
++	sender := &fakeSender{}
++	err := Run(f.options(sender))
++	if err == nil {
++		t.Fatal("Run: коллизия slug не обнаружена")
++	}
++	if !strings.Contains(err.Error(), "коллизия") {
++		t.Errorf("ошибка без упоминания коллизии: %v", err)
++	}
++	calls, _, _ := sender.snapshot()
++	if len(calls) != 0 {
++		t.Errorf("при коллизии были отправки: %v", calls)
++	}
++	assertNoSent(t, f.statePath)
++	zips, err := filepath.Glob(filepath.Join(f.outDir, "*.zip"))
++	if err != nil {
++		t.Fatalf("Glob: %v", err)
++	}
++	if len(zips) != 0 {
++		t.Errorf("при коллизии собран zip: %v", zips)
++	}
++}
+diff --git a/parser/v2/internal/notify/telegram.go b/parser/v2/internal/notify/telegram.go
+new file mode 100644
+index 0000000..3fdbcac
+--- /dev/null
++++ b/parser/v2/internal/notify/telegram.go
+@@ -0,0 +1,206 @@
++// Telegram-клиент нотификатора (веха M4 плана «Доставка лидов в Telegram»):
++// sendMessage и sendDocument в TELEGRAM_CHAT_ID, HTML-разметка, повторы на
++// 429/5xx/сетевые ошибки (TELEGRAM-DELIVERY-DESIGN §7.4). Токен не попадает
++// в текст ошибок: URL запроса заменяется на <redacted>.
++package notify
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"mime/multipart"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"strings"
++	"time"
++)
++
++// telegramTimeout — таймаут одного HTTP-запроса к Telegram (шаг 4).
++const telegramTimeout = 30 * time.Second
++
++// telegramBackoff — паузы между повторами (1/3/9 с): три повтора, всего до
++// четырёх запросов (план M4, шаг 4).
++var telegramBackoff = []time.Duration{time.Second, 3 * time.Second, 9 * time.Second}
++
++// Sender — отправка в Telegram: текст сообщения и документ с подписью.
++// Возвращается message_id (для журнала sent). В dry-run Sender равен nil.
++type Sender interface {
++	SendMessage(ctx context.Context, text string) (int64, error)
++	SendDocument(ctx context.Context, path, caption string) (int64, error)
++}
++
++// Telegram — клиент Bot API. BaseURL/HTTP/Sleep вынесены для тестов:
++// httptest.Server подменяет адрес, Sleep — паузы.
++type Telegram struct {
++	BaseURL string
++	Token   string
++	ChatID  string
++	HTTP    *http.Client
++	Sleep   func(time.Duration)
++}
++
++// NewTelegram — клиент к api.telegram.org с таймаутом 30 с.
++func NewTelegram(token, chatID string) *Telegram {
++	return &Telegram{
++		BaseURL: "https://api.telegram.org",
++		Token:   token,
++		ChatID:  chatID,
++		HTTP:    &http.Client{Timeout: telegramTimeout},
++		Sleep:   time.Sleep,
++	}
++}
++
++// telegramResponse — ответ Bot API: результат (message_id) либо описание
++// ошибки с параметрами (retry_after для 429).
++type telegramResponse struct {
++	OK          bool   `json:"ok"`
++	ErrorCode   int    `json:"error_code"`
++	Description string `json:"description"`
++	Result      struct {
++		MessageID int64 `json:"message_id"`
++	} `json:"result"`
++	Parameters struct {
++		RetryAfter int `json:"retry_after"`
++	} `json:"parameters"`
++}
++
++// SendMessage отправляет HTML-сообщение в ChatID и возвращает message_id.
++func (t *Telegram) SendMessage(ctx context.Context, text string) (int64, error) {
++	form := url.Values{}
++	form.Set("chat_id", t.ChatID)
++	form.Set("text", text)
++	form.Set("parse_mode", "HTML")
++	encoded := form.Encode()
++	return t.do(ctx, "sendMessage", func() (io.ReadCloser, string, error) {
++		return io.NopCloser(strings.NewReader(encoded)), "application/x-www-form-urlencoded", nil
++	})
++}
++
++// SendDocument отправляет файл path (имя — как в архивe) с подписью caption
++// и возвращает message_id документа. Тело multipart собирается заново на
++// каждую попытку: Reader одноразовый.
++func (t *Telegram) SendDocument(ctx context.Context, path, caption string) (int64, error) {
++	return t.do(ctx, "sendDocument", func() (io.ReadCloser, string, error) {
++		var buf bytes.Buffer
++		mw := multipart.NewWriter(&buf)
++		if err := mw.WriteField("chat_id", t.ChatID); err != nil {
++			return nil, "", fmt.Errorf("multipart: chat_id: %w", err)
++		}
++		if err := mw.WriteField("caption", caption); err != nil {
++			return nil, "", fmt.Errorf("multipart: caption: %w", err)
++		}
++		f, err := os.Open(path)
++		if err != nil {
++			return nil, "", fmt.Errorf("multipart: %s: %w", path, err)
++		}
++		defer f.Close()
++		fw, err := mw.CreateFormFile("document", filepath.Base(path))
++		if err != nil {
++			return nil, "", fmt.Errorf("multipart: document: %w", err)
++		}
++		if _, err := io.Copy(fw, f); err != nil {
++			return nil, "", fmt.Errorf("multipart: %s: %w", path, err)
++		}
++		if err := mw.Close(); err != nil {
++			return nil, "", fmt.Errorf("multipart: %w", err)
++		}
++		return io.NopCloser(&buf), mw.FormDataContentType(), nil
++	})
++}
++
++// bodyFunc — тело запроса на одну попытку: Reader, Content-Type, ошибка.
++type bodyFunc func() (io.ReadCloser, string, error)
++
++// do отправляет POST на /bot<token>/<method> и разбирает ответ Bot API.
++// Повтор — только на 429, 5xx и сетевые ошибки; 4xx кроме 429 сразу
++// возвращается. Ошибки не содержат токен (redact).
++func (t *Telegram) do(ctx context.Context, method string, body bodyFunc) (int64, error) {
++	endpoint := t.BaseURL + "/bot" + t.Token + "/" + method
++	for attempt := 0; ; attempt++ {
++		rc, contentType, err := body()
++		if err != nil {
++			return 0, fmt.Errorf("telegram: %s: %s", method, t.redact(err.Error()))
++		}
++		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, rc)
++		if err != nil {
++			rc.Close()
++			return 0, fmt.Errorf("telegram: %s: %s", method, t.redact(err.Error()))
++		}
++		req.Header.Set("Content-Type", contentType)
++
++		resp, err := t.HTTP.Do(req)
++		if err != nil {
++			// context отменён — повтор бессмысленен.
++			if ctx.Err() == nil && attempt < len(telegramBackoff) {
++				t.sleep(telegramBackoff[attempt])
++				continue
++			}
++			return 0, fmt.Errorf("telegram: %s: %s", method, t.redact(err.Error()))
++		}
++		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
++		resp.Body.Close()
++		if readErr != nil {
++			if attempt < len(telegramBackoff) {
++				t.sleep(telegramBackoff[attempt])
++				continue
++			}
++			return 0, fmt.Errorf("telegram: %s: чтение ответа: %s", method, t.redact(readErr.Error()))
++		}
++
++		var api telegramResponse
++		parseErr := json.Unmarshal(data, &api)
++		if resp.StatusCode == http.StatusOK && parseErr == nil && api.OK {
++			return api.Result.MessageID, nil
++		}
++
++		description := api.Description
++		if description == "" {
++			description = strings.TrimSpace(string(data))
++		}
++		lastErr := fmt.Errorf("telegram: %s: HTTP %d: %s", method, resp.StatusCode, t.redact(description))
++
++		switch {
++		case resp.StatusCode == http.StatusTooManyRequests:
++			// 429: пауза из retry_after, иначе общий бэкофф.
++			if attempt >= len(telegramBackoff) {
++				return 0, lastErr
++			}
++			delay := telegramBackoff[attempt]
++			if api.Parameters.RetryAfter > 0 {
++				delay = time.Duration(api.Parameters.RetryAfter) * time.Second
++			}
++			t.sleep(delay)
++			continue
++		case resp.StatusCode >= 500:
++			if attempt >= len(telegramBackoff) {
++				return 0, lastErr
++			}
++			t.sleep(telegramBackoff[attempt])
++			continue
++		default:
++			// 4xx кроме 429 (и прочие ответы) — без повтора.
++			return 0, lastErr
++		}
++	}
++}
++
++// sleep — пауза между попытками; в тестах подменяется.
++func (t *Telegram) sleep(d time.Duration) {
++	if t.Sleep != nil {
++		t.Sleep(d)
++		return
++	}
++	time.Sleep(d)
++}
++
++// redact убирает токен из текста ошибки (URL, эхо ответа).
++func (t *Telegram) redact(s string) string {
++	if t.Token == "" {
++		return s
++	}
++	return strings.ReplaceAll(s, t.Token, "<redacted>")
++}
+diff --git a/parser/v2/internal/notify/telegram_test.go b/parser/v2/internal/notify/telegram_test.go
+new file mode 100644
+index 0000000..b54315b
+--- /dev/null
++++ b/parser/v2/internal/notify/telegram_test.go
+@@ -0,0 +1,248 @@
++// Тесты Telegram-клиента (веха M4 плана «Доставка лидов в Telegram»):
++// httptest.Server проверяет sendMessage (form, parse_mode=HTML),
++// sendDocument (multipart с байтами zip), повтор на 429 и отсутствие
++// повтора на 400. Токен в тестах — фиктивный (R9).
++package notify
++
++import (
++	"archive/zip"
++	"bytes"
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++// testToken — фиктивный токен тестов (R9): в ошибках его быть не должно.
++const testToken = "TESTTOKEN"
++
++// newTestTelegram — клиент на httptest.Server: HTTP-клиент сервера,
++// Sleep подменён (паузы не спят по-настоящему).
++func newTestTelegram(t *testing.T, srv *httptest.Server, sleeps *[]time.Duration) *Telegram {
++	t.Helper()
++	var mu sync.Mutex
++	return &Telegram{
++		BaseURL: srv.URL,
++		Token:   testToken,
++		ChatID:  "12345",
++		HTTP:    srv.Client(),
++		Sleep: func(d time.Duration) {
++			mu.Lock()
++			defer mu.Unlock()
++			*sleeps = append(*sleeps, d)
++		},
++	}
++}
++
++// TestTelegramSendMessage — POST /bot<token>/sendMessage с полями chat_id,
++// text и parse_mode=HTML; из ответа возвращается message_id.
++func TestTelegramSendMessage(t *testing.T) {
++	var gotPath, gotMethod, gotChat, gotText, gotMode string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		gotPath = r.URL.Path
++		gotMethod = r.Method
++		if err := r.ParseForm(); err != nil {
++			t.Errorf("ParseForm: %v", err)
++		}
++		gotChat = r.PostFormValue("chat_id")
++		gotText = r.PostFormValue("text")
++		gotMode = r.PostFormValue("parse_mode")
++		io.WriteString(w, `{"ok":true,"result":{"message_id":42}}`)
++	}))
++	defer srv.Close()
++
++	var sleeps []time.Duration
++	tg := newTestTelegram(t, srv, &sleeps)
++	id, err := tg.SendMessage(context.Background(), "<b>привет</b>")
++	if err != nil {
++		t.Fatalf("SendMessage: %v", err)
++	}
++	if id != 42 {
++		t.Errorf("SendMessage вернул message_id %d, хочу 42", id)
++	}
++	if want := "/bot" + testToken + "/sendMessage"; gotPath != want {
++		t.Errorf("путь запроса = %q, хочу %q", gotPath, want)
++	}
++	if gotMethod != http.MethodPost {
++		t.Errorf("метод = %q, хочу POST", gotMethod)
++	}
++	if gotChat != "12345" {
++		t.Errorf("chat_id = %q, хочу 12345", gotChat)
++	}
++	if gotText != "<b>привет</b>" {
++		t.Errorf("text = %q, хочу %q", gotText, "<b>привет</b>")
++	}
++	if gotMode != "HTML" {
++		t.Errorf("parse_mode = %q, хочу HTML", gotMode)
++	}
++	if len(sleeps) != 0 {
++		t.Errorf("успешная отправка спала %d раз, хочу 0", len(sleeps))
++	}
++}
++
++// TestTelegramSendDocument — POST multipart: поля chat_id и caption, файл
++// document с байтами zip; из ответа возвращается message_id.
++func TestTelegramSendDocument(t *testing.T) {
++	wantBytes := testZipBytes(t)
++	var gotPath, gotChat, gotCaption string
++	var gotFile []byte
++	var gotFilename string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		gotPath = r.URL.Path
++		if err := r.ParseMultipartForm(1 << 20); err != nil {
++			t.Errorf("ParseMultipartForm: %v", err)
++			return
++		}
++		gotChat = r.FormValue("chat_id")
++		gotCaption = r.FormValue("caption")
++		f, hdr, err := r.FormFile("document")
++		if err != nil {
++			t.Errorf("FormFile(document): %v", err)
++			return
++		}
++		defer f.Close()
++		gotFilename = hdr.Filename
++		gotFile, _ = io.ReadAll(f)
++		io.WriteString(w, `{"ok":true,"result":{"message_id":42}}`)
++	}))
++	defer srv.Close()
++
++	zipPath := writeTempFile(t, "leads-test.zip", wantBytes)
++	var sleeps []time.Duration
++	tg := newTestTelegram(t, srv, &sleeps)
++	id, err := tg.SendDocument(context.Background(), zipPath, "Партия лидов")
++	if err != nil {
++		t.Fatalf("SendDocument: %v", err)
++	}
++	if id != 42 {
++		t.Errorf("SendDocument вернул message_id %d, хочу 42", id)
++	}
++	if want := "/bot" + testToken + "/sendDocument"; gotPath != want {
++		t.Errorf("путь запроса = %q, хочу %q", gotPath, want)
++	}
++	if gotChat != "12345" {
++		t.Errorf("chat_id = %q, хочу 12345", gotChat)
++	}
++	if gotCaption != "Партия лидов" {
++		t.Errorf("caption = %q, хочу %q", gotCaption, "Партия лидов")
++	}
++	if gotFilename != "leads-test.zip" {
++		t.Errorf("имя файла = %q, хочу leads-test.zip", gotFilename)
++	}
++	if !bytes.Equal(gotFile, wantBytes) {
++		t.Errorf("байты файла в multipart (%d) не совпали с zip (%d)", len(gotFile), len(wantBytes))
++	}
++}
++
++// TestTelegramRetry429 — первый ответ 429 с retry_after, второй 200:
++// ровно два запроса и одна пауза.
++func TestTelegramRetry429(t *testing.T) {
++	var mu sync.Mutex
++	requests := 0
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		requests++
++		n := requests
++		mu.Unlock()
++		if n == 1 {
++			w.WriteHeader(http.StatusTooManyRequests)
++			io.WriteString(w, `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`)
++			return
++		}
++		io.WriteString(w, `{"ok":true,"result":{"message_id":42}}`)
++	}))
++	defer srv.Close()
++
++	var sleeps []time.Duration
++	tg := newTestTelegram(t, srv, &sleeps)
++	id, err := tg.SendMessage(context.Background(), "текст")
++	if err != nil {
++		t.Fatalf("SendMessage: %v", err)
++	}
++	if id != 42 {
++		t.Errorf("message_id = %d, хочу 42", id)
++	}
++	mu.Lock()
++	got := requests
++	mu.Unlock()
++	if got != 2 {
++		t.Errorf("запросов = %d, хочу 2", got)
++	}
++	if len(sleeps) != 1 {
++		t.Fatalf("пауз = %d, хочу 1 (%v)", len(sleeps), sleeps)
++	}
++	if sleeps[0] != time.Second {
++		t.Errorf("пауза = %v, хочу retry_after 1s", sleeps[0])
++	}
++}
++
++// TestTelegramNoRetry400 — 400: одна попытка, ошибка содержит description
++// и не содержит токен.
++func TestTelegramNoRetry400(t *testing.T) {
++	var mu sync.Mutex
++	requests := 0
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		mu.Lock()
++		requests++
++		mu.Unlock()
++		w.WriteHeader(http.StatusBadRequest)
++		io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
++	}))
++	defer srv.Close()
++
++	var sleeps []time.Duration
++	tg := newTestTelegram(t, srv, &sleeps)
++	_, err := tg.SendMessage(context.Background(), "текст")
++	if err == nil {
++		t.Fatal("SendMessage: ошибка не вернулась")
++	}
++	if !strings.Contains(err.Error(), "Bad Request: chat not found") {
++		t.Errorf("ошибка без description: %v", err)
++	}
++	if strings.Contains(err.Error(), testToken) {
++		t.Errorf("в ошибке утёк токен: %v", err)
++	}
++	mu.Lock()
++	got := requests
++	mu.Unlock()
++	if got != 1 {
++		t.Errorf("запросов = %d, хочу 1 (400 без повтора)", got)
++	}
++	if len(sleeps) != 0 {
++		t.Errorf("пауз = %d, хочу 0 (400 без повтора)", len(sleeps))
++	}
++}
++
++// writeTempFile — временный файл в t.TempDir() с заданными байтами.
++func writeTempFile(t *testing.T, name string, data []byte) string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), name)
++	if err := os.WriteFile(path, data, 0o600); err != nil {
++		t.Fatalf("writeTempFile: %v", err)
++	}
++	return path
++}
++
++// testZipBytes — минимальный настоящий zip в памяти.
++func testZipBytes(t *testing.T) []byte {
++	t.Helper()
++	var buf bytes.Buffer
++	zw := zip.NewWriter(&buf)
++	w, err := zw.Create("summary.json")
++	if err != nil {
++		t.Fatalf("zip.Create: %v", err)
++	}
++	if _, err := io.WriteString(w, `{"batch_id":"b1"}`); err != nil {
++		t.Fatalf("zip.Write: %v", err)
++	}
++	if err := zw.Close(); err != nil {
++		t.Fatalf("zip.Close: %v", err)
++	}
++	return buf.Bytes()
++}
+

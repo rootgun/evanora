@@ -196,7 +196,7 @@
 
 ---
 
-***M4 — не закрыт**
+***M4 ✅ закрыт 2026-12-12**
 
 ### M4. Telegram, карточки и алерты
 
@@ -219,17 +219,17 @@
 
 **Шаги:**
 
-- [ ] 1. `telegram_test.go`: `TestTelegramSendMessage`. `httptest.Server` проверяет путь `/bot<token>/sendMessage`, поля `chat_id`, `text`, `parse_mode=HTML`. Ожидание: PASS после реализации.
-- [ ] 2. `TestTelegramSendDocument`: multipart содержит `chat_id`, `caption`, файл с байтами zip; ответ `{"ok":true,"result":{"message_id":42}}`.
-- [ ] 3. `TestTelegramRetry429`: первый ответ 429 с `retry_after`, второй 200; `Sleep` подменён, проверено 2 запроса. `TestTelegramNoRetry400`: 400 → одна попытка, ошибка содержит `description`, но не токен.
-- [ ] 4. Реализовать `Telegram`: POST form/multipart, таймаут 30 с, 3 попытки на 429/5xx/сетевые ошибки с паузами 1/3/9 с, 4xx кроме 429 без повтора. В ошибках не печатать URL с токеном.
-- [ ] 5. `format_test.go`: `TestCardEscapesHTML` (имя с `<`, `&`), карточка содержит `leads/<slug>.json`, телефон, рейтинг, отзывы, ссылки; `TestDigestRemaining` содержит «осталось N»; `TestAlert` не пустой.
-- [ ] 6. Реализовать `format.go`: HTML-экранирование, карточка по образцу спеки, ссылки «Яндекс»/«2ГИС» только при непустом URL, `parse_mode=HTML`.
-- [ ] 7. `run_test.go`: `TestRunMarksSentOnlyAfterBoth` с фейковым `Sender`, который считает вызовы; `TestRunPartialSendDoesNotMark` (документ ок, сообщение ошибка) — `sent` пуст; `TestRunEmptyQueueSendsAlert` — 0 кандидатов, отправлен только алерт, `sent` пуст. `TestRunLowQueueAddsLine` — 1–2 лида, дайджест и «осталось N».
-- [ ] 8. Дописать `Run`: собрать batch, отправить документ, отправить сообщение, только после обоих `MarkSent`. Если выбрано 0 — алерт. Если последний прогон упал или новых лидов 0 (считать `CountLeadsCreatedAfter(lastRun.StartedAt)`) — строка в дайджесте. Если очередь меньше 3 после отправки — строка, без второго алерта. При ошибке отправки — exit 1 и запись в stderr; повтор на следующем запуске.
-- [ ] 9. `cmd/notifier/main.go`: без `-dry-run` читать `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`; если пусто — ошибка. `-dry-run` работает без них.
-- [ ] 10. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`; проверка, что в логах/ошибках нет токена (grep по тестовым строкам).
-- [ ] 11. Коммит: `feat(v2): notifier — Telegram, карточки и алерты`.
+- [x] 1. `telegram_test.go`: `TestTelegramSendMessage`. `httptest.Server` проверяет путь `/bot<token>/sendMessage`, поля `chat_id`, `text`, `parse_mode=HTML`. Ожидание: PASS после реализации.
+- [x] 2. `TestTelegramSendDocument`: multipart содержит `chat_id`, `caption`, файл с байтами zip; ответ `{"ok":true,"result":{"message_id":42}}`.
+- [x] 3. `TestTelegramRetry429`: первый ответ 429 с `retry_after`, второй 200; `Sleep` подменён, проверено 2 запроса. `TestTelegramNoRetry400`: 400 → одна попытка, ошибка содержит `description`, но не токен.
+- [x] 4. Реализовать `Telegram`: POST form/multipart, таймаут 30 с, 3 попытки на 429/5xx/сетевые ошибки с паузами 1/3/9 с, 4xx кроме 429 без повтора. В ошибках не печатать URL с токеном.
+- [x] 5. `format_test.go`: `TestCardEscapesHTML` (имя с `<`, `&`), карточка содержит `leads/<slug>.json`, телефон, рейтинг, отзывы, ссылки; `TestDigestRemaining` содержит «осталось N»; `TestAlert` не пустой.
+- [x] 6. Реализовать `format.go`: HTML-экранирование, карточка по образцу спеки, ссылки «Яндекс»/«2ГИС» только при непустом URL, `parse_mode=HTML`.
+- [x] 7. `run_test.go`: `TestRunMarksSentOnlyAfterBoth` с фейковым `Sender`, который считает вызовы; `TestRunPartialSendDoesNotMark` (документ ок, сообщение ошибка) — `sent` пуст; `TestRunEmptyQueueSendsAlert` — 0 кандидатов, отправлен только алерт, `sent` пуст. `TestRunLowQueueAddsLine` — 1–2 лида, дайджест и «осталось N».
+- [x] 8. Дописать `Run`: собрать batch, отправить документ, отправить сообщение, только после обоих `MarkSent`. Если выбрано 0 — алерт. Если последний прогон упал или новых лидов 0 (считать `CountLeadsCreatedAfter(lastRun.StartedAt)`) — строка в дайджесте. Если очередь меньше 3 после отправки — строка, без второго алерта. При ошибке отправки — exit 1 и запись в stderr; повтор на следующем запуске.
+- [x] 9. `cmd/notifier/main.go`: без `-dry-run` читать `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`; если пусто — ошибка. `-dry-run` работает без них.
+- [x] 10. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`; проверка, что в логах/ошибках нет токена (grep по тестовым строкам).
+- [x] 11. Коммит: `feat(v2): notifier — Telegram, карточки и алерты`.
 
 **Проверка вехи:** unit-тесты Telegram зелёные; частичная отправка не помечает лид; карточка содержит имя файла; токен не утекает.
 
