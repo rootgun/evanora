@@ -1,0 +1,1359 @@
+ parser/v2/cmd/notifier/main.go           |  33 ++++
+ parser/v2/internal/notify/batch.go       | 274 +++++++++++++++++++++++++++++++
+ parser/v2/internal/notify/batch_test.go  | 258 +++++++++++++++++++++++++++++
+ parser/v2/internal/notify/run.go         |  99 +++++++++++
+ parser/v2/internal/notify/run_test.go    | 163 ++++++++++++++++++
+ parser/v2/internal/notify/select.go      | 145 ++++++++++++++++
+ parser/v2/internal/notify/select_test.go | 109 ++++++++++++
+ parser/v2/internal/notify/state.go       | 141 ++++++++++++++++
+ parser/v2/internal/notify/state_test.go  |  69 ++++++++
+ 9 files changed, 1291 insertions(+)
+---
+b2df8e3 feat(v2): notifier ΓÇö ╨╛╤ç╨╡╤Ç╨╡╨┤╤î, ╨▓╤ï╨▒╨╛╤Ç╨║╨░ ╨╕ zip (dry-run)
+---
+diff --git a/parser/v2/cmd/notifier/main.go b/parser/v2/cmd/notifier/main.go
+new file mode 100644
+index 0000000..78d69de
+--- /dev/null
++++ b/parser/v2/cmd/notifier/main.go
+@@ -0,0 +1,33 @@
++// notifier — доставка лидов в Telegram (веха M3 плана «Доставка лидов в
++// Telegram»): очередь, выборка и zip-партия. Отправки на этой вехе нет —
++// запуск без -dry-run завершается ошибкой (M4 добавит Telegram).
++package main
++
++import (
++	"flag"
++	"fmt"
++	"os"
++
++	"evanora/parser/v2/internal/notify"
++)
++
++func main() {
++	configPath := flag.String("config", "config.yaml", "путь к config.yaml")
++	statePath := flag.String("state", "state/notifier.db", "путь к notifier.db")
++	outDir := flag.String("out", "", "каталог zip (по умолчанию <каталог state>/batches)")
++	limit := flag.Int("limit", 3, "сколько лидов в партии")
++	dryRun := flag.Bool("dry-run", false, "собрать zip, ничего не отправлять")
++	flag.Parse()
++
++	err := notify.Run(notify.Options{
++		ConfigPath: *configPath,
++		StatePath:  *statePath,
++		OutDir:     *outDir,
++		Limit:      *limit,
++		DryRun:     *dryRun,
++	})
++	if err != nil {
++		fmt.Fprintf(os.Stderr, "notifier: %v\n", err)
++		os.Exit(1)
++	}
++}
+diff --git a/parser/v2/internal/notify/batch.go b/parser/v2/internal/notify/batch.go
+new file mode 100644
+index 0000000..ec2bbe3
+--- /dev/null
++++ b/parser/v2/internal/notify/batch.go
+@@ -0,0 +1,274 @@
++// Сборка zip-партии (веха M3 плана «Доставка лидов в Telegram»): временный
++// каталог с файлами §7.3, архивирование с прямыми слэшами, имя
++// leads-YYYY-MM-DD-<batch>.zip и уборка старых архивов.
++package notify
++
++import (
++	"archive/zip"
++	"crypto/rand"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"io"
++	"io/fs"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++	"time"
++
++	"evanora/parser/v2/internal/export"
++	"evanora/parser/v2/internal/store"
++)
++
++// batchRetention — срок хранения zip-партий в outDir.
++const batchRetention = 30 * 24 * time.Hour
++
++// batchMaxFiles — сколько zip-партий держать в outDir (включая новую).
++const batchMaxFiles = 30
++
++// Batch — собранная партия: id, путь к zip, выбранные лиды, slug по
++// fingerprint и число оставшихся в очереди (R7).
++type Batch struct {
++	ID        string
++	ZipPath   string
++	Leads     []store.Lead
++	Slugs     map[string]string
++	Remaining int
++}
++
++// batchSummary — summary.json партии (TELEGRAM-DELIVERY-DESIGN §7.3):
++// дата, batch_id, run_id, сколько выбрано и осталось.
++type batchSummary struct {
++	Date      string `json:"date"`
++	BatchID   string `json:"batch_id"`
++	RunID     int64  `json:"run_id"`
++	Selected  int    `json:"selected"`
++	Remaining int    `json:"remaining"`
++}
++
++// leadDoc — leads/<slug>.json: пара lead + brief.
++type leadDoc struct {
++	Lead  export.JSONLead `json:"lead"`
++	Brief export.Brief    `json:"brief"`
++}
++
++// BuildBatch собирает zip-партию в outDir: summary.json, leads.csv,
++// leads.jsonl, site_briefs.jsonl и leads/<slug>.json. run может быть nil
++// (прогонов ещё не было) — тогда run_id в summary равен 0. После успешной
++// сборки убирает zip старше 30 дней и оставляет не больше 30 файлов.
++func BuildBatch(outDir string, leads []store.Lead, remaining int, run *store.Run, city string, now time.Time) (*Batch, error) {
++	id, err := newBatchID(now)
++	if err != nil {
++		return nil, err
++	}
++	tmp, err := os.MkdirTemp("", "notifier-batch-*")
++	if err != nil {
++		return nil, fmt.Errorf("партия: временный каталог: %w", err)
++	}
++	defer os.RemoveAll(tmp)
++
++	var runID int64
++	if run != nil {
++		runID = run.ID
++	}
++	slugs := make(map[string]string, len(leads))
++	if err := writeBatchFiles(tmp, leads, city, id, runID, remaining, now, slugs); err != nil {
++		return nil, err
++	}
++
++	if err := os.MkdirAll(outDir, 0o755); err != nil {
++		return nil, fmt.Errorf("партия: mkdir %s: %w", outDir, err)
++	}
++	zipPath := filepath.Join(outDir, "leads-"+now.Format("2006-01-02")+"-"+id+".zip")
++	if err := writeZip(zipPath, tmp); err != nil {
++		return nil, err
++	}
++	pruneOldZips(outDir, now, filepath.Base(zipPath))
++
++	return &Batch{ID: id, ZipPath: zipPath, Leads: leads, Slugs: slugs, Remaining: remaining}, nil
++}
++
++// newBatchID — id партии (R5): время запуска до секунд плюс короткий
++// случайный суффикс, уникальность в пределах запусков.
++func newBatchID(now time.Time) (string, error) {
++	var b [2]byte
++	if _, err := rand.Read(b[:]); err != nil {
++		return "", fmt.Errorf("партия: batch id: %w", err)
++	}
++	return now.Format("20060102-150405") + "-" + hex.EncodeToString(b[:]), nil
++}
++
++// writeBatchFiles пишет файлы партии во временный каталог dir и заполняет
++// slugs (fingerprint → slug).
++func writeBatchFiles(dir string, leads []store.Lead, city, batchID string, runID int64, remaining int, now time.Time, slugs map[string]string) error {
++	if err := writeFileAt(filepath.Join(dir, "leads.csv"), func(w io.Writer) error {
++		return export.WriteLeadsCSV(w, leads)
++	}); err != nil {
++		return fmt.Errorf("партия: leads.csv: %w", err)
++	}
++	if err := writeFileAt(filepath.Join(dir, "leads.jsonl"), func(w io.Writer) error {
++		return export.WriteLeadsJSONL(w, leads)
++	}); err != nil {
++		return fmt.Errorf("партия: leads.jsonl: %w", err)
++	}
++	if err := writeFileAt(filepath.Join(dir, "site_briefs.jsonl"), func(w io.Writer) error {
++		return export.WriteBriefsJSONL(w, leads, city)
++	}); err != nil {
++		return fmt.Errorf("партия: site_briefs.jsonl: %w", err)
++	}
++
++	leadsDir := filepath.Join(dir, "leads")
++	if err := os.MkdirAll(leadsDir, 0o755); err != nil {
++		return fmt.Errorf("партия: mkdir leads: %w", err)
++	}
++	for _, l := range leads {
++		slug := Slug(l)
++		slugs[l.Fingerprint] = slug
++		path := filepath.Join(leadsDir, slug+".json")
++		if err := writeLeadDoc(path, l, city); err != nil {
++			return fmt.Errorf("партия: %s: %w", path, err)
++		}
++	}
++
++	sum := batchSummary{
++		Date: now.Format("2006-01-02"), BatchID: batchID, RunID: runID,
++		Selected: len(leads), Remaining: remaining,
++	}
++	if err := writeJSONFile(filepath.Join(dir, "summary.json"), sum); err != nil {
++		return fmt.Errorf("партия: summary.json: %w", err)
++	}
++	return nil
++}
++
++// writeLeadDoc пишет leads/<slug>.json: lead и brief без HTML-эскейпов,
++// с отступом 2 (как остальные JSON-файлы экспорта).
++func writeLeadDoc(path string, l store.Lead, city string) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	enc := json.NewEncoder(f)
++	enc.SetEscapeHTML(false)
++	enc.SetIndent("", "  ")
++	if err := enc.Encode(leadDoc{Lead: export.LeadJSON(l), Brief: export.LeadBrief(l, city)}); err != nil {
++		f.Close()
++		return err
++	}
++	return f.Close()
++}
++
++// writeJSONFile пишет JSON с отступом 2 и без HTML-эскейпов.
++func writeJSONFile(path string, v any) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	enc := json.NewEncoder(f)
++	enc.SetEscapeHTML(false)
++	enc.SetIndent("", "  ")
++	if err := enc.Encode(v); err != nil {
++		f.Close()
++		return err
++	}
++	return f.Close()
++}
++
++// writeFileAt создаёт файл path и пишет в него через write.
++func writeFileAt(path string, write func(io.Writer) error) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return err
++	}
++	if err := write(f); err != nil {
++		f.Close()
++		return err
++	}
++	return f.Close()
++}
++
++// writeZip упаковывает каталог srcDir в zip path: имена файлов — с прямыми
++// слэшами, каталоги отдельными записями не пишутся. При ошибке неполный
++// архив удаляется.
++func writeZip(path, srcDir string) error {
++	f, err := os.Create(path)
++	if err != nil {
++		return fmt.Errorf("zip: создать %s: %w", path, err)
++	}
++	zw := zip.NewWriter(f)
++	err = filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
++		if err != nil {
++			return err
++		}
++		if d.IsDir() {
++			return nil
++		}
++		rel, err := filepath.Rel(srcDir, p)
++		if err != nil {
++			return err
++		}
++		w, err := zw.Create(filepath.ToSlash(rel))
++		if err != nil {
++			return err
++		}
++		in, err := os.Open(p)
++		if err != nil {
++			return err
++		}
++		defer in.Close()
++		_, err = io.Copy(w, in)
++		return err
++	})
++	if closeErr := zw.Close(); err == nil {
++		err = closeErr
++	}
++	if closeErr := f.Close(); err == nil {
++		err = closeErr
++	}
++	if err != nil {
++		os.Remove(path)
++		return fmt.Errorf("zip: %s: %w", path, err)
++	}
++	return nil
++}
++
++// pruneOldZips — best effort уборка outDir: удаляет zip старше
++// batchRetention и оставляет не больше batchMaxFiles (keep не трогается).
++// Ошибки уборки партию не роняют: zip уже собран.
++func pruneOldZips(dir string, now time.Time, keep string) {
++	entries, err := os.ReadDir(dir)
++	if err != nil {
++		return
++	}
++	type zipFile struct {
++		name string
++		mod  time.Time
++	}
++	old := make([]zipFile, 0, len(entries))
++	cutoff := now.Add(-batchRetention)
++	for _, e := range entries {
++		if e.IsDir() || !strings.HasPrefix(e.Name(), "leads-") || !strings.HasSuffix(e.Name(), ".zip") {
++			continue
++		}
++		if e.Name() == keep {
++			continue
++		}
++		info, err := e.Info()
++		if err != nil {
++			continue
++		}
++		if info.ModTime().Before(cutoff) {
++			os.Remove(filepath.Join(dir, e.Name()))
++			continue
++		}
++		old = append(old, zipFile{name: e.Name(), mod: info.ModTime()})
++	}
++	excess := len(old) + 1 - batchMaxFiles // +1 — только что собранный zip
++	if excess <= 0 {
++		return
++	}
++	sort.Slice(old, func(i, j int) bool { return old[i].mod.Before(old[j].mod) })
++	for _, z := range old[:excess] {
++		os.Remove(filepath.Join(dir, z.name))
++	}
++}
+diff --git a/parser/v2/internal/notify/batch_test.go b/parser/v2/internal/notify/batch_test.go
+new file mode 100644
+index 0000000..266ba71
+--- /dev/null
++++ b/parser/v2/internal/notify/batch_test.go
+@@ -0,0 +1,258 @@
++// Тесты сборки zip-партии (веха M3 плана «Доставка лидов в Telegram»):
++// состав архива (TELEGRAM-DELIVERY-DESIGN §7.3), байты писателей экспорта,
++// файлы leads/<slug>.json и сводка summary.json.
++package notify
++
++import (
++	"archive/zip"
++	"bytes"
++	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/export"
++	"evanora/parser/v2/internal/store"
++)
++
++// TestBuildBatchZipContents — два лида: zip создаётся в outDir, внутри
++// summary.json, leads.csv, leads.jsonl, site_briefs.jsonl и leads/<slug>.json;
++// файлы совпадают с export.Write*, summary содержит дату, batch_id, число
++// выбранных и remaining.
++func TestBuildBatchZipContents(t *testing.T) {
++	const city = "Казань"
++	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
++	outDir := filepath.Join(t.TempDir(), "batches")
++	leads := []store.Lead{
++		{
++			ID: 11, RunID: 7, Kind: "single", Name: "Барбершоп «Тип-Топ»",
++			Niche: "Красота и уход", Categories: []string{"барбершоп"},
++			Address: "Казань, ул. Баумана, 12", Phone: "+7 999 123-45-67",
++			Rating: 4.9, Reviews: 127, Score: 63.1, Value: 63.1, Solvency: 63.1,
++			Tier: "A", Why: "отзывов много, рейтинг высокий, сайта нет",
++			HasPhone: true, Fingerprint: "7f3a2b1c9d8e7f6a",
++			CreatedAt: now.Add(-48 * time.Hour),
++		},
++		{
++			ID: 12, RunID: 7, Kind: "single", Name: "Стоматология «Улыбка»",
++			Niche: "Медицина", Categories: []string{"стоматология"},
++			Address: "Казань, ул. Пушкина, 5", Phone: "+7 843 200-00-00",
++			Rating: 4.7, Reviews: 64, Score: 58.4, Value: 58.4, Solvency: 58.4,
++			Tier: "B", Why: "сайта нет", HasPhone: true,
++			Fingerprint: "aaaaaaaaaaaaaaa2", CreatedAt: now.Add(-24 * time.Hour),
++		},
++	}
++	run := &store.Run{ID: 7, City: city, Status: "finished", StartedAt: now.Add(-72 * time.Hour)}
++
++	b, err := BuildBatch(outDir, leads, 5, run, city, now)
++	if err != nil {
++		t.Fatalf("BuildBatch: %v", err)
++	}
++	if b.ID == "" {
++		t.Error("Batch.ID пуст")
++	}
++	if b.Remaining != 5 {
++		t.Errorf("Batch.Remaining = %d, хочу 5", b.Remaining)
++	}
++	if len(b.Leads) != len(leads) {
++		t.Errorf("Batch.Leads = %d лидов, хочу %d", len(b.Leads), len(leads))
++	}
++	if len(b.Slugs) != len(leads) {
++		t.Fatalf("Batch.Slugs = %d записей, хочу %d", len(b.Slugs), len(leads))
++	}
++	if base := filepath.Base(b.ZipPath); !regexp.MustCompile(`^leads-\d{4}-\d{2}-\d{2}-.+\.zip$`).MatchString(base) {
++		t.Errorf("имя zip = %q, хочу leads-YYYY-MM-DD-<batch>.zip", base)
++	}
++
++	files := readZipFiles(t, b.ZipPath)
++	for _, name := range []string{"summary.json", "leads.csv", "leads.jsonl", "site_briefs.jsonl"} {
++		if files[name] == nil {
++			t.Errorf("в zip нет %s", name)
++		}
++	}
++	for _, l := range leads {
++		slug, ok := b.Slugs[l.Fingerprint]
++		if !ok || slug == "" {
++			t.Fatalf("Batch.Slugs[%s] пуст", l.Fingerprint)
++		}
++		name := "leads/" + slug + ".json"
++		if files[name] == nil {
++			t.Errorf("в zip нет %s", name)
++			continue
++		}
++		if !strings.Contains(name, "/") {
++			t.Errorf("путь в zip без прямых слэшей: %q", name)
++		}
++		var doc map[string]json.RawMessage
++		if err := json.Unmarshal(zipBytes(t, files[name]), &doc); err != nil {
++			t.Fatalf("%s: разбор JSON: %v", name, err)
++		}
++		if doc["lead"] == nil || doc["brief"] == nil {
++			t.Errorf("%s: нет ключей lead и brief", name)
++		}
++		var lead export.JSONLead
++		if err := json.Unmarshal(doc["lead"], &lead); err != nil {
++			t.Errorf("%s: lead: %v", name, err)
++		}
++		if lead.ID != l.ID {
++			t.Errorf("%s: lead.id = %d, хочу %d", name, lead.ID, l.ID)
++		}
++		var brief export.Brief
++		if err := json.Unmarshal(doc["brief"], &brief); err != nil {
++			t.Errorf("%s: brief: %v", name, err)
++		}
++		if brief.Name != l.Name || brief.City != city {
++			t.Errorf("%s: brief.name/city = %q/%q, хочу %q/%q", name, brief.Name, brief.City, l.Name, city)
++		}
++	}
++
++	// CSV/JSONL/brief — ровно те же байты, что пишут функции экспорта.
++	want := []struct {
++		name  string
++		write func(io.Writer) error
++	}{
++		{"leads.csv", func(w io.Writer) error { return export.WriteLeadsCSV(w, leads) }},
++		{"leads.jsonl", func(w io.Writer) error { return export.WriteLeadsJSONL(w, leads) }},
++		{"site_briefs.jsonl", func(w io.Writer) error { return export.WriteBriefsJSONL(w, leads, city) }},
++	}
++	for _, c := range want {
++		var buf bytes.Buffer
++		if err := c.write(&buf); err != nil {
++			t.Fatalf("%s: запись в буфер: %v", c.name, err)
++		}
++		if got := zipBytes(t, files[c.name]); !bytes.Equal(got, buf.Bytes()) {
++			t.Errorf("%s: байты в zip (%d) и у export.Write* (%d) различаются", c.name, len(got), buf.Len())
++		}
++	}
++
++	// summary.json: дата, batch_id, run_id, число выбранных и remaining.
++	var sum struct {
++		Date      string `json:"date"`
++		BatchID   string `json:"batch_id"`
++		RunID     int64  `json:"run_id"`
++		Selected  int    `json:"selected"`
++		Remaining int    `json:"remaining"`
++	}
++	if err := json.Unmarshal(zipBytes(t, files["summary.json"]), &sum); err != nil {
++		t.Fatalf("summary.json: разбор: %v", err)
++	}
++	if sum.Date != now.Format("2006-01-02") {
++		t.Errorf("summary.date = %q, хочу %q", sum.Date, now.Format("2006-01-02"))
++	}
++	if sum.BatchID != b.ID {
++		t.Errorf("summary.batch_id = %q, хочу %q", sum.BatchID, b.ID)
++	}
++	if sum.RunID != run.ID {
++		t.Errorf("summary.run_id = %d, хочу %d", sum.RunID, run.ID)
++	}
++	if sum.Selected != len(leads) {
++		t.Errorf("summary.selected = %d, хочу %d", sum.Selected, len(leads))
++	}
++	if sum.Remaining != 5 {
++		t.Errorf("summary.remaining = %d, хочу 5", sum.Remaining)
++	}
++}
++
++// readZipFiles — содержимое zip по именам (только файлы, без каталогов).
++func readZipFiles(t *testing.T, path string) map[string]*zip.File {
++	t.Helper()
++	zr, err := zip.OpenReader(path)
++	if err != nil {
++		t.Fatalf("zip.OpenReader(%s): %v", path, err)
++	}
++	t.Cleanup(func() { zr.Close() })
++	out := make(map[string]*zip.File, len(zr.File))
++	for _, f := range zr.File {
++		if !f.FileInfo().IsDir() {
++			out[f.Name] = f
++		}
++	}
++	return out
++}
++
++// zipBytes — распакованные байты файла из zip.
++func zipBytes(t *testing.T, f *zip.File) []byte {
++	t.Helper()
++	if f == nil {
++		t.Fatal("zipBytes: файл не найден")
++	}
++	rc, err := f.Open()
++	if err != nil {
++		t.Fatalf("%s: открытие: %v", f.Name, err)
++	}
++	defer rc.Close()
++	b, err := io.ReadAll(rc)
++	if err != nil {
++		t.Fatalf("%s: чтение: %v", f.Name, err)
++	}
++	return b
++}
++
++// TestBuildBatchPrunesOldZips — после успешной сборки: zip старше 30 дней
++// удаляется, свежих остаётся не больше 30 (включая только что собранный).
++func TestBuildBatchPrunesOldZips(t *testing.T) {
++	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
++	lead := store.Lead{ID: 1, Name: "Лид", Fingerprint: "abcdef0123456789"}
++	cases := []struct {
++		name      string
++		fresh     int
++		old       int
++		wantFiles int
++	}{
++		{name: "старые удаляются", fresh: 0, old: 20, wantFiles: 1},
++		{name: "свежих не больше 30", fresh: 35, old: 0, wantFiles: 30},
++	}
++	for _, c := range cases {
++		t.Run(c.name, func(t *testing.T) {
++			outDir := filepath.Join(t.TempDir(), "batches")
++			if err := os.MkdirAll(outDir, 0o755); err != nil {
++				t.Fatal(err)
++			}
++			for i := 0; i < c.fresh; i++ {
++				makeDummyZip(t, outDir, fmt.Sprintf("leads-fresh-%02d.zip", i), now.Add(-time.Hour))
++			}
++			for i := 0; i < c.old; i++ {
++				makeDummyZip(t, outDir, fmt.Sprintf("leads-old-%02d.zip", i), now.Add(-40*24*time.Hour))
++			}
++
++			if _, err := BuildBatch(outDir, []store.Lead{lead}, 0, nil, "Казань", now); err != nil {
++				t.Fatalf("BuildBatch: %v", err)
++			}
++
++			entries, err := os.ReadDir(outDir)
++			if err != nil {
++				t.Fatalf("ReadDir: %v", err)
++			}
++			zips := 0
++			for _, e := range entries {
++				if strings.HasSuffix(e.Name(), ".zip") {
++					zips++
++				}
++			}
++			if zips != c.wantFiles {
++				t.Errorf("в outDir %d zip, хочу %d", zips, c.wantFiles)
++			}
++			if _, err := os.Stat(filepath.Join(outDir, "leads-old-00.zip")); !os.IsNotExist(err) {
++				t.Errorf("старый zip не удалён (stat: %v)", err)
++			}
++		})
++	}
++}
++
++// makeDummyZip — пустой файл с именем zip и заданным временем изменения:
++// уборке достаточно имени и mtime.
++func makeDummyZip(t *testing.T, dir, name string, mod time.Time) {
++	t.Helper()
++	path := filepath.Join(dir, name)
++	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Chtimes(path, mod, mod); err != nil {
++		t.Fatal(err)
++	}
++}
+diff --git a/parser/v2/internal/notify/run.go b/parser/v2/internal/notify/run.go
+new file mode 100644
+index 0000000..a1a1521
+--- /dev/null
++++ b/parser/v2/internal/notify/run.go
+@@ -0,0 +1,99 @@
++// Запуск нотификатора (веха M3 плана «Доставка лидов в Telegram»):
++// конфиг → read-only очередь → notifier.db → выборка → zip. Отправки в
++// Telegram на этой вехе нет (M4); без -dry-run запуск завершается ошибкой,
++// чтобы не создавать впечатление доставки.
++package notify
++
++import (
++	"errors"
++	"fmt"
++	"path/filepath"
++	"time"
++
++	"evanora/parser/v2/internal/config"
++	"evanora/parser/v2/internal/store"
++)
++
++// candidateLimit — сколько верхушки очереди читать (план M3, шаг 9:
++// NotifyCandidates(500)); remaining считается по этому срезу (R7).
++const candidateLimit = 500
++
++// defaultLimit — размер партии по умолчанию (три лида, §7.2).
++const defaultLimit = 3
++
++// Options — параметры запуска нотификатора.
++type Options struct {
++	ConfigPath string
++	StatePath  string
++	OutDir     string
++	Limit      int
++	DryRun     bool
++	Now        func() time.Time
++}
++
++// Run — один запуск нотификатора: собрать zip-партию из неотправленных
++// лидов. При DryRun zip собирается в OutDir и печатается путь со slug'ами;
++// notifier.db не меняется. Без DryRun на вехе M3 — ошибка (отправка в M4).
++func Run(opts Options) error {
++	if opts.ConfigPath == "" {
++		return errors.New("notify: не задан путь к конфигу")
++	}
++	if opts.StatePath == "" {
++		return errors.New("notify: не задан путь к notifier.db")
++	}
++	if !opts.DryRun {
++		return errors.New("notify: отправка в Telegram появится в вехе M4; используйте -dry-run")
++	}
++	now := time.Now
++	if opts.Now != nil {
++		now = opts.Now
++	}
++	if opts.Limit <= 0 {
++		opts.Limit = defaultLimit
++	}
++	if opts.OutDir == "" {
++		opts.OutDir = filepath.Join(filepath.Dir(opts.StatePath), "batches")
++	}
++
++	cfg, _, err := config.Load(opts.ConfigPath)
++	if err != nil {
++		return err
++	}
++
++	db, err := store.OpenReadOnly(cfg.Storage.DB)
++	if err != nil {
++		return fmt.Errorf("notify: БД парсера: %w", err)
++	}
++	defer db.Close()
++
++	state, err := OpenState(opts.StatePath)
++	if err != nil {
++		return err
++	}
++	defer state.Close()
++
++	run, _, err := db.LastRun()
++	if err != nil {
++		return fmt.Errorf("notify: последний прогон: %w", err)
++	}
++	candidates, err := db.NotifyCandidates(candidateLimit)
++	if err != nil {
++		return err
++	}
++	sent, err := state.SentSet()
++	if err != nil {
++		return err
++	}
++	picked := Pick(candidates, sent, opts.Limit)
++
++	batch, err := BuildBatch(opts.OutDir, picked, len(candidates)-len(picked), run, cfg.City, now())
++	if err != nil {
++		return err
++	}
++
++	fmt.Printf("dry-run: zip %s\n", batch.ZipPath)
++	for _, l := range picked {
++		fmt.Printf("  %s\n", batch.Slugs[l.Fingerprint])
++	}
++	return nil
++}
+diff --git a/parser/v2/internal/notify/run_test.go b/parser/v2/internal/notify/run_test.go
+new file mode 100644
+index 0000000..6bbf815
+--- /dev/null
++++ b/parser/v2/internal/notify/run_test.go
+@@ -0,0 +1,163 @@
++// Тесты запуска нотификатора (веха M3 плана «Доставка лидов в Telegram»):
++// dry-run собирает zip, но ничего не пишет в notifier.db. Только временные
++// конфиг и БД (t.TempDir()).
++package notify
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// notifyConfigBody — минимальный валидный config.yaml (как в cli-тестах);
++// пути db/export_dir подставляются абсолютными.
++const notifyConfigBody = `city: Тест
++city_slug: test
++yandex_region: "43"
++user_agent: TestAgent/1.0
++score_path: score.yaml
++districts:
++  - Район
++niches:
++  - name: Кофейни
++    rubrics:
++      - кофе
++sources:
++  yandex: true
++  2gis: true
++filters:
++  min_reviews: 1
++  min_rating: 1.0
++  max_pages: 2
++domains:
++  booking:
++    - book.example
++  socials:
++    - social.example
++  ignore_site:
++    - agg.example
++rate:
++  delay_ms: 100
++  jitter_ms: 50
++  timeout_ms: 5000
++  retries: 2
++verify:
++  enabled: false
++  delay_ms: 1000
++  timeout_ms: 12000
++  max_per_run: 10
++  cache_days: 7
++matching:
++  coord_meters: 40
++  name_threshold: 0.8
++storage:
++  db: %s
++  export_dir: %s
++`
++
++// TestRunDryRunWritesZipNoState — 4 подходящих лида, limit 3: zip создан,
++// в notifier.db нет записей sent, повторный dry-run состояние не меняет.
++func TestRunDryRunWritesZipNoState(t *testing.T) {
++	dir := t.TempDir()
++	dbPath := filepath.Join(dir, "data", "parser.db")
++	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	configPath := filepath.Join(dir, "config.yaml")
++	body := fmt.Sprintf(notifyConfigBody, dbPath, filepath.Join(dir, "out"))
++	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
++		t.Fatal(err)
++	}
++
++	created := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
++	s, err := store.Open(dbPath)
++	if err != nil {
++		t.Fatalf("store.Open: %v", err)
++	}
++	leads := []store.Lead{
++		{ID: 1, RunID: 1, Kind: "single", Name: "Барбершоп «Тип-Топ»", Niche: "Красота",
++			Phone: "+7 999 123-45-67", Tier: "A", Score: 90, Value: 90, Solvency: 90,
++			HasPhone: true, Fingerprint: "aaaaaaaaaaaaaaa1", CreatedAt: created},
++		{ID: 2, RunID: 1, Kind: "single", Name: "Кофейня", Niche: "Кофейни",
++			Phone: "+7 843 200-00-01", Tier: "A", Score: 89, Value: 89, Solvency: 89,
++			HasPhone: true, Fingerprint: "bbbbbbbbbbbbbbb2", CreatedAt: created},
++		{ID: 3, RunID: 1, Kind: "single", Name: "Стоматология", Niche: "Медицина",
++			Phone: "+7 843 200-00-02", Tier: "B", Score: 88, Value: 88, Solvency: 88,
++			HasPhone: true, Fingerprint: "ccccccccccccccc3", CreatedAt: created},
++		{ID: 4, RunID: 1, Kind: "single", Name: "Ремонт квартир", Niche: "Ремонт",
++			Phone: "+7 843 200-00-03", Tier: "B", Score: 87, Value: 87, Solvency: 87,
++			HasPhone: true, Fingerprint: "ddddddddddddddd4", CreatedAt: created},
++	}
++	for _, l := range leads {
++		if err := s.UpsertLead(l); err != nil {
++			t.Fatalf("UpsertLead %d: %v", l.ID, err)
++		}
++	}
++	if err := s.Close(); err != nil {
++		t.Fatalf("store.Close: %v", err)
++	}
++
++	statePath := filepath.Join(dir, "state", "notifier.db")
++	outDir := filepath.Join(dir, "batches")
++	now := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
++	opts := Options{
++		ConfigPath: configPath,
++		StatePath:  statePath,
++		OutDir:     outDir,
++		Limit:      3,
++		DryRun:     true,
++		Now:        func() time.Time { return now },
++	}
++
++	if err := Run(opts); err != nil {
++		t.Fatalf("Run (dry-run): %v", err)
++	}
++
++	zips, err := filepath.Glob(filepath.Join(outDir, "*.zip"))
++	if err != nil {
++		t.Fatalf("Glob: %v", err)
++	}
++	if len(zips) != 1 {
++		t.Fatalf("после dry-run %d zip, хочу 1 (%v)", len(zips), zips)
++	}
++	files := readZipFiles(t, zips[0])
++	selected := 0
++	for name := range files {
++		if strings.HasPrefix(name, "leads/") && strings.HasSuffix(name, ".json") {
++			selected++
++		}
++	}
++	if selected != 3 {
++		t.Errorf("в zip %d файлов leads/<slug>.json, хочу 3", selected)
++	}
++
++	assertNoSent(t, statePath)
++
++	// Повторный dry-run: состояние по-прежнему пустое.
++	if err := Run(opts); err != nil {
++		t.Fatalf("Run (повторный dry-run): %v", err)
++	}
++	assertNoSent(t, statePath)
++}
++
++// assertNoSent — notifier.db не содержит отправленных лидов.
++func assertNoSent(t *testing.T, statePath string) {
++	t.Helper()
++	st, err := OpenState(statePath)
++	if err != nil {
++		t.Fatalf("OpenState: %v", err)
++	}
++	defer st.Close()
++	sent, err := st.SentSet()
++	if err != nil {
++		t.Fatalf("SentSet: %v", err)
++	}
++	if len(sent) != 0 {
++		t.Errorf("в notifier.db %d записей sent, хочу 0", len(sent))
++	}
++}
+diff --git a/parser/v2/internal/notify/select.go b/parser/v2/internal/notify/select.go
+new file mode 100644
+index 0000000..e9dd473
+--- /dev/null
++++ b/parser/v2/internal/notify/select.go
+@@ -0,0 +1,145 @@
++// Выборка партии и имена файлов (веха M3 плана «Доставка лидов в
++// Telegram»): мягкое разнообразие ниш (TELEGRAM-DELIVERY-DESIGN §7.2) и
++// slug из имени с суффиксом fingerprint (§7.3, R6).
++package notify
++
++import (
++	"strings"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// Pick выбирает до limit неотправленных кандидатов: сначала по одному из
++// разных ниш (в порядке кандидатов — score DESC), затем добирает лучшими по
++// score из оставшихся. Отправленные (sent) пропускаются.
++func Pick(candidates []store.Lead, sent map[string]struct{}, limit int) []store.Lead {
++	if limit <= 0 {
++		return nil
++	}
++	picked := make([]store.Lead, 0, limit)
++	used := make(map[string]struct{}, limit)
++
++	// Первый проход: по одному лиду из каждой ниши.
++	niches := make(map[string]struct{}, limit)
++	for _, l := range candidates {
++		if len(picked) >= limit {
++			return picked
++		}
++		if _, ok := sent[l.Fingerprint]; ok {
++			continue
++		}
++		if _, ok := niches[l.Niche]; ok {
++			continue
++		}
++		niches[l.Niche] = struct{}{}
++		used[l.Fingerprint] = struct{}{}
++		picked = append(picked, l)
++	}
++
++	// Добор: оставшиеся лучшие по score (кандидаты уже в порядке score DESC).
++	for _, l := range candidates {
++		if len(picked) >= limit {
++			break
++		}
++		if _, ok := sent[l.Fingerprint]; ok {
++			continue
++		}
++		if _, ok := used[l.Fingerprint]; ok {
++			continue
++		}
++		used[l.Fingerprint] = struct{}{}
++		picked = append(picked, l)
++	}
++	return picked
++}
++
++// slugMaxLen — предел длины slug целиком (шаблон ^[a-z0-9-]{3,40}$):
++// суффикс fingerprint входит в 40 символов.
++const slugMaxLen = 40
++
++// slugSuffixLen — длина суффикса из fingerprint (R6: первые 8 hex-символов).
++const slugSuffixLen = 8
++
++// Slug — имя файла лида в zip: транслит имени в нижний регистр [a-z0-9-],
++// плюс "-" и первые 8 символов fingerprint для уникальности. Незнакомые
++// символы заменяются на "-", повторы сжимаются, длина — не больше 40.
++func Slug(l store.Lead) string {
++	base := slugBase(l.Name)
++	suffix := slugChars(l.Fingerprint)
++	if len(suffix) > slugSuffixLen {
++		suffix = suffix[:slugSuffixLen]
++	}
++
++	maxBase := slugMaxLen
++	if suffix != "" {
++		maxBase -= len(suffix) + 1 // место под "-" и суффикс
++	}
++	if len(base) > maxBase {
++		base = strings.Trim(base[:maxBase], "-")
++	}
++	if base == "" {
++		base = "lead"
++	}
++	if suffix == "" {
++		return base
++	}
++	return base + "-" + suffix
++}
++
++// slugBase — транслит имени: нижний регистр, [a-z0-9] и "-", без повторных
++// и краевых дефисов.
++func slugBase(name string) string {
++	var b strings.Builder
++	lastDash := false
++	for _, r := range strings.ToLower(name) {
++		var s string
++		switch {
++		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
++			s = string(r)
++		default:
++			if tr, ok := cyrillicTranslit[r]; ok {
++				s = tr
++			} else {
++				s = "-"
++			}
++		}
++		if s == "" {
++			continue // ъ/ь не дают символа
++		}
++		if s == "-" {
++			if b.Len() == 0 || lastDash {
++				continue
++			}
++			b.WriteByte('-')
++			lastDash = true
++			continue
++		}
++		b.WriteString(s)
++		lastDash = false
++	}
++	return strings.Trim(b.String(), "-")
++}
++
++// slugChars — только допустимые для slug символы fingerprint (hex в
++// нижнем регистре); страховка шаблона при неожиданном значении.
++func slugChars(fp string) string {
++	var b strings.Builder
++	for _, r := range strings.ToLower(fp) {
++		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
++			b.WriteRune(r)
++		}
++	}
++	return b.String()
++}
++
++// cyrillicTranslit — таблица транслита кириллицы (R6: своя маленькая
++// таблица, без внешних зависимостей). ъ/ь опускаются.
++var cyrillicTranslit = map[rune]string{
++	'а': "a", 'б': "b", 'в': "v", 'г': "g", 'д': "d", 'е': "e", 'ё': "e",
++	'ж': "zh", 'з': "z", 'и': "i", 'й': "y", 'к': "k", 'л': "l", 'м': "m",
++	'н': "n", 'о': "o", 'п': "p", 'р': "r", 'с': "s", 'т': "t", 'у': "u",
++	'ф': "f", 'х': "kh", 'ц': "ts", 'ч': "ch", 'ш': "sh", 'щ': "shch",
++	'ъ': "", 'ы': "y", 'ь': "", 'э': "e", 'ю': "yu", 'я': "ya",
++	// украинские буквы — на случай данных с других площадок.
++	'і': "i", 'ї': "i", 'є': "e", 'ґ': "g",
++}
+diff --git a/parser/v2/internal/notify/select_test.go b/parser/v2/internal/notify/select_test.go
+new file mode 100644
+index 0000000..86ed47d
+--- /dev/null
++++ b/parser/v2/internal/notify/select_test.go
+@@ -0,0 +1,109 @@
++// Тесты выборки и slug (веха M3 плана «Доставка лидов в Telegram»):
++// Pick пропускает отправленных и даёт мягкое разнообразие ниш, Slug —
++// транслит имени в [a-z0-9-] до 40 символов с суффиксом fingerprint.
++package notify
++
++import (
++	"regexp"
++	"strings"
++	"testing"
++
++	"evanora/parser/v2/internal/store"
++)
++
++// TestPickSkipsSentAndDiversifies — из шести кандидатов трёх ниш один уже
++// отправлен: в выборку не попадает; сначала по одному из разных ниш, затем
++// добор лучшими по score.
++func TestPickSkipsSentAndDiversifies(t *testing.T) {
++	sentFP := "aaaaaaaaaaaaaaa1"
++	candidates := []store.Lead{
++		{ID: 1, Name: "Отправленный", Niche: "Красота", Score: 95, Fingerprint: sentFP},
++		{ID: 2, Name: "Медицина-1", Niche: "Медицина", Score: 90, Fingerprint: "bbbbbbbbbbbbbbb2"},
++		{ID: 3, Name: "Медицина-2", Niche: "Медицина", Score: 89, Fingerprint: "ccccccccccccccc3"},
++		{ID: 4, Name: "Красота-2", Niche: "Красота", Score: 88, Fingerprint: "ddddddddddddddd4"},
++		{ID: 5, Name: "Ремонт-1", Niche: "Ремонт", Score: 87, Fingerprint: "eeeeeeeeeeeeeee5"},
++		{ID: 6, Name: "Ремонт-2", Niche: "Ремонт", Score: 86, Fingerprint: "fffffffffffffff6"},
++	}
++	sent := map[string]struct{}{sentFP: {}}
++
++	ids := func(leads []store.Lead) []int64 {
++		out := make([]int64, 0, len(leads))
++		for _, l := range leads {
++			out = append(out, l.ID)
++		}
++		return out
++	}
++
++	got := Pick(candidates, sent, 3)
++	want := []int64{2, 4, 5}
++	if !equalIDs(ids(got), want) {
++		t.Fatalf("Pick(limit=3) = %v, хочу %v (по одному из разных ниш, отправленный пропущен)", ids(got), want)
++	}
++	for _, l := range got {
++		if l.Fingerprint == sentFP {
++			t.Errorf("в выборке оказался отправленный лид %q", l.Name)
++		}
++	}
++
++	// Лимит больше числа ниш: после первого прохода добор лучшим по score.
++	got = Pick(candidates, sent, 4)
++	want = []int64{2, 4, 5, 3}
++	if !equalIDs(ids(got), want) {
++		t.Errorf("Pick(limit=4) = %v, хочу %v (добор по score)", ids(got), want)
++	}
++
++	// Кандидатов меньше лимита — возвращаются все неотправленные.
++	got = Pick(candidates, sent, 10)
++	if len(got) != len(candidates)-1 {
++		t.Errorf("Pick(limit=10) = %d лидов, хочу %d", len(got), len(candidates)-1)
++	}
++}
++
++// equalIDs — сравнение последовательностей id.
++func equalIDs(a, b []int64) bool {
++	if len(a) != len(b) {
++		return false
++	}
++	for i := range a {
++		if a[i] != b[i] {
++			return false
++		}
++	}
++	return true
++}
++
++// TestSlugPattern — шаблон ^[a-z0-9-]{3,40}$, транслит кириллицы и
++// уникальный суффикс из первых 8 символов fingerprint.
++func TestSlugPattern(t *testing.T) {
++	re := regexp.MustCompile(`^[a-z0-9-]{3,40}$`)
++
++	l := store.Lead{Name: "Барбершоп «Тип-Топ»", Fingerprint: "7f3a2b1c9d8e7f6a"}
++	slug := Slug(l)
++	if !re.MatchString(slug) {
++		t.Errorf("Slug(%q) = %q, не соответствует ^[a-z0-9-]{3,40}$", l.Name, slug)
++	}
++	if want := "barbershop-tip-top-7f3a2b1c"; slug != want {
++		t.Errorf("Slug(%q) = %q, хочу %q", l.Name, slug, want)
++	}
++
++	// Транслит кириллицы (не только имя бренда).
++	if got := Slug(store.Lead{Name: "Кофейня", Fingerprint: "0011223344556677"}); !strings.HasPrefix(got, "kofeynya-") {
++		t.Errorf("Slug(Кофейня) = %q, хочу префикс kofeynya-", got)
++	}
++
++	// Один и тот же fingerprint-суффикс не даёт коллизий у одинаковых имён.
++	other := store.Lead{Name: l.Name, Fingerprint: "aaaaaaaa9d8e7f6a"}
++	slugOther := Slug(other)
++	if slug == slugOther {
++		t.Errorf("Slug одинаковых имён с разными fingerprint совпал: %q", slug)
++	}
++	if !strings.HasSuffix(slugOther, "aaaaaaaa") {
++		t.Errorf("Slug(%q) = %q, хочу суффикс aaaaaaaa", other.Fingerprint, slugOther)
++	}
++
++	// Длинное имя обрезается до 40 символов.
++	long := store.Lead{Name: strings.Repeat("Очень длинное название ", 10), Fingerprint: "abcdef0123456789"}
++	if got := Slug(long); len(got) > 40 {
++		t.Errorf("Slug длинного имени = %q (%d символов), хочу не больше 40", got, len(got))
++	}
++}
+diff --git a/parser/v2/internal/notify/state.go b/parser/v2/internal/notify/state.go
+new file mode 100644
+index 0000000..de0cbf3
+--- /dev/null
++++ b/parser/v2/internal/notify/state.go
+@@ -0,0 +1,141 @@
++// Состояние нотификатора (веха M3 плана «Доставка лидов в Telegram»):
++// отдельный файл notifier.db (TELEGRAM-DELIVERY-DESIGN §7.2) с таблицей
++// sent. БД парсера остаётся read-only; записи об отправке — только здесь.
++package notify
++
++import (
++	"database/sql"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"time"
++
++	_ "modernc.org/sqlite" // драйвер "sqlite", без CGO
++)
++
++// stateSchemaSQL — таблица отправленного: fingerprint первичный ключ,
++// повторная отметка обновляет строку, а не плодит дубли.
++const stateSchemaSQL = `
++CREATE TABLE IF NOT EXISTS sent (
++    fingerprint TEXT PRIMARY KEY,
++    lead_id     INTEGER NOT NULL,
++    batch_id    TEXT NOT NULL,
++    sent_at     TEXT NOT NULL,
++    message_id  INTEGER,
++    document_id INTEGER
++);
++`
++
++// Sent — запись об отправке лида в Telegram. MessageID/DocumentID = 0
++// означают «ещё не известен» и пишутся в БД как NULL.
++type Sent struct {
++	Fingerprint string
++	LeadID      int64
++	BatchID     string
++	SentAt      time.Time
++	MessageID   int64
++	DocumentID  int64
++}
++
++// State — открытый notifier.db.
++type State struct {
++	db *sql.DB
++}
++
++// OpenState открывает (создаёт при отсутствии) notifier.db по пути path и
++// создаёт схему. Каталог файла создаётся, если его нет: state/ на VPS
++// заводится первым запуском нотификатора.
++func OpenState(path string) (*State, error) {
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++		return nil, fmt.Errorf("notifier.db: mkdir %s: %w", filepath.Dir(path), err)
++	}
++	db, err := sql.Open("sqlite", stateDSN(path))
++	if err != nil {
++		return nil, fmt.Errorf("notifier.db: %w", err)
++	}
++	if _, err := db.Exec(stateSchemaSQL); err != nil {
++		db.Close()
++		return nil, fmt.Errorf("notifier.db: схема: %w", err)
++	}
++	return &State{db: db}, nil
++}
++
++// stateDSN — DSN драйвера modernc.org/sqlite: путь плюс busy_timeout,
++// общий для всех соединений пула (аналогично store.dsn).
++func stateDSN(path string) string {
++	sep := "?"
++	if strings.Contains(path, "?") {
++		sep = "&"
++	}
++	return "file:" + filepath.ToSlash(path) + sep + "_pragma=busy_timeout(5000)"
++}
++
++// Close закрывает notifier.db.
++func (s *State) Close() error {
++	return s.db.Close()
++}
++
++// SentSet возвращает множество fingerprint отправленных лидов (пустое
++// множество, если отправок ещё не было).
++func (s *State) SentSet() (map[string]struct{}, error) {
++	rows, err := s.db.Query(`SELECT fingerprint FROM sent`)
++	if err != nil {
++		return nil, fmt.Errorf("notifier.db: выборка sent: %w", err)
++	}
++	defer rows.Close()
++	out := make(map[string]struct{})
++	for rows.Next() {
++		var fp string
++		if err := rows.Scan(&fp); err != nil {
++			return nil, fmt.Errorf("notifier.db: строка sent: %w", err)
++		}
++		out[fp] = struct{}{}
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("notifier.db: выборка sent: %w", err)
++	}
++	return out, nil
++}
++
++// MarkSent отмечает отправку лидов одной транзакцией: повтор по
++// fingerprint обновляет поля (message_id/document_id уточняются после
++// отправки), дублей нет.
++func (s *State) MarkSent(entries []Sent) error {
++	if len(entries) == 0 {
++		return nil
++	}
++	tx, err := s.db.Begin()
++	if err != nil {
++		return fmt.Errorf("notifier.db: транзакция: %w", err)
++	}
++	defer tx.Rollback() // после Commit — no-op
++	const q = `INSERT INTO sent (fingerprint, lead_id, batch_id, sent_at, message_id, document_id)
++		VALUES (?, ?, ?, ?, ?, ?)
++		ON CONFLICT(fingerprint) DO UPDATE SET
++			lead_id = excluded.lead_id,
++			batch_id = excluded.batch_id,
++			sent_at = excluded.sent_at,
++			message_id = excluded.message_id,
++			document_id = excluded.document_id`
++	for _, e := range entries {
++		if _, err := tx.Exec(q, e.Fingerprint, e.LeadID, e.BatchID,
++			e.SentAt.UTC().Format(time.RFC3339),
++			nullInt(e.MessageID), nullInt(e.DocumentID)); err != nil {
++			return fmt.Errorf("notifier.db: отметка %s: %w", e.Fingerprint, err)
++		}
++	}
++	if err := tx.Commit(); err != nil {
++		return fmt.Errorf("notifier.db: commit: %w", err)
++	}
++	return nil
++}
++
++// nullInt — 0 как SQL NULL: id сообщения/документа Telegram положительные,
++// ноль означает «не известен».
++func nullInt(v int64) any {
++	if v == 0 {
++		return nil
++	}
++	return v
++}
+diff --git a/parser/v2/internal/notify/state_test.go b/parser/v2/internal/notify/state_test.go
+new file mode 100644
+index 0000000..136c6e9
+--- /dev/null
++++ b/parser/v2/internal/notify/state_test.go
+@@ -0,0 +1,69 @@
++// Тесты состояния нотификатора (веха M3 плана «Доставка лидов в Telegram»):
++// notifier.db — отдельный SQLite-файл, MarkSent идемпотентен по fingerprint.
++// Только временные БД (t.TempDir()).
++package notify
++
++import (
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++// TestStateMarkSentIdempotent — пустое состояние, две записи после MarkSent,
++// повторный MarkSent не падает и не дублирует записи.
++func TestStateMarkSentIdempotent(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "notifier.db")
++	s, err := OpenState(path)
++	if err != nil {
++		t.Fatalf("OpenState: %v", err)
++	}
++	defer s.Close()
++
++	sent, err := s.SentSet()
++	if err != nil {
++		t.Fatalf("SentSet (пустое состояние): %v", err)
++	}
++	if len(sent) != 0 {
++		t.Fatalf("SentSet пустого состояния = %d записей, хочу 0", len(sent))
++	}
++
++	at := time.Date(2026, 12, 12, 6, 0, 0, 0, time.UTC)
++	entries := []Sent{
++		{
++			Fingerprint: "aaaaaaaaaaaaaaa1", LeadID: 11, BatchID: "b1",
++			SentAt: at, MessageID: 101, DocumentID: 201,
++		},
++		{
++			Fingerprint: "bbbbbbbbbbbbbbb2", LeadID: 12, BatchID: "b1",
++			SentAt: at, MessageID: 101, DocumentID: 201,
++		},
++	}
++	if err := s.MarkSent(entries); err != nil {
++		t.Fatalf("MarkSent: %v", err)
++	}
++
++	sent, err = s.SentSet()
++	if err != nil {
++		t.Fatalf("SentSet после MarkSent: %v", err)
++	}
++	if len(sent) != 2 {
++		t.Fatalf("SentSet после MarkSent = %d записей, хочу 2", len(sent))
++	}
++	for _, e := range entries {
++		if _, ok := sent[e.Fingerprint]; !ok {
++			t.Errorf("SentSet не содержит fingerprint %q", e.Fingerprint)
++		}
++	}
++
++	// Повторная отметка тех же записей — не ошибка и не новые строки.
++	if err := s.MarkSent(entries); err != nil {
++		t.Fatalf("повторный MarkSent: %v", err)
++	}
++	sent, err = s.SentSet()
++	if err != nil {
++		t.Fatalf("SentSet после повторного MarkSent: %v", err)
++	}
++	if len(sent) != 2 {
++		t.Errorf("после повторного MarkSent %d записей, хочу 2", len(sent))
++	}
++}
+

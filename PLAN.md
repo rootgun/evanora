@@ -151,7 +151,7 @@
 
 ---
 
-***M3 — не закрыт**
+***M3 ✅ закрыт 2026-12-12**
 
 ### M3. Нотификатор: очередь, выборка, zip (dry-run)
 
@@ -178,18 +178,19 @@
 
 **Шаги:**
 
-- [ ] 1. `state_test.go`: `TestStateMarkSentIdempotent`. Открыть `notifier.db` в `t.TempDir()`, `SentSet` пуст, `MarkSent` двух записей, `SentSet` содержит оба fingerprint, повторный `MarkSent` не падает и не дублирует.
-- [ ] 2. Прогнать. Ожидание: FAIL.
-- [ ] 3. Реализовать `State` с таблицей `sent` (`fingerprint PRIMARY KEY`, `lead_id`, `batch_id`, `sent_at`, `message_id`, `document_id`), `INSERT ... ON CONFLICT(fingerprint) DO UPDATE`. `MarkSent` в транзакции.
-- [ ] 4. `select_test.go`: `TestPickSkipsSentAndDiversifies`. 6 кандидатов: 3 ниши, один уже в `sent`, лимит 3. Ожидание: выбранные не содержат отправленного; сначала по одному из разных ниш, затем добор по score. `TestSlugPattern` проверяет `^[a-z0-9-]{3,40}$`, транслит кириллицы, уникальный суффикс fingerprint.
-- [ ] 5. Реализовать `Pick` и `Slug`.
-- [ ] 6. `batch_test.go`: `TestBuildBatchZipContents`. Два лида, `BuildBatch` в `t.TempDir()`. Ожидание: zip существует; внутри `summary.json`, `leads.csv`, `leads.jsonl`, `site_briefs.jsonl` и `leads/<slug>.json`; CSV/JSONL/brief побайтово совпадают с `export.Write*`; в `<slug>.json` есть ключи `lead` и `brief`; `summary.json` содержит дату, batch_id, число выбранных и `remaining`.
-- [ ] 7. Реализовать `BuildBatch`: временный каталог, файлы через `export.Write*`, zip с прямыми слэшами, удаление временного каталога, zip в `outDir` с именем `leads-YYYY-MM-DD-<batch>.zip`. После успешной сборки удалять zip старше 30 дней в `outDir` (не больше 30 файлов).
-- [ ] 8. `run_test.go`: `TestRunDryRunWritesZipNoState`. Временный конфиг и БД, 4 подходящих лида, `Run` с `DryRun: true`, `Limit: 3`. Ожидание: zip создан, `notifier.db` не содержит записей `sent`, повторный dry-run не меняет состояние.
-- [ ] 9. Реализовать `Run`: `config.Load`, `store.OpenReadOnly(cfg.Storage.DB)`, `OpenState`, `LastRun`, `NotifyCandidates(500)`, `SentSet`, `Pick`, `BuildBatch(..., cfg.City, ...)`. `-out` по умолчанию `filepath.Join(filepath.Dir(StatePath), "batches")`. При `DryRun` напечатать путь zip и список slug, выйти 0. Без Telegram на этой вехе.
-- [ ] 10. Реализовать `cmd/notifier/main.go` с флагами и вызовом `notify.Run`; ошибки в stderr, exit 1.
-- [ ] 11. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`; `cd parser/v2 && go run ./cmd/notifier -config <временный> -state <временный> -dry-run` на тестовой БД. Ожидание: zip, 0 FAIL.
-- [ ] 12. Коммит: `feat(v2): notifier — очередь, выборка и zip (dry-run)`.
+- [x] 1. `state_test.go`: `TestStateMarkSentIdempotent`. Открыть `notifier.db` в `t.TempDir()`, `SentSet` пуст, `MarkSent` двух записей, `SentSet` содержит оба fingerprint, повторный `MarkSent` не падает и не дублирует.
+- [x] 2. Прогнать. Ожидание: FAIL.
+
+- [x] 3. Реализовать `State` с таблицей `sent` (`fingerprint PRIMARY KEY`, `lead_id`, `batch_id`, `sent_at`, `message_id`, `document_id`), `INSERT ... ON CONFLICT(fingerprint) DO UPDATE`. `MarkSent` в транзакции.
+- [x] 4. `select_test.go`: `TestPickSkipsSentAndDiversifies`. 6 кандидатов: 3 ниши, один уже в `sent`, лимит 3. Ожидание: выбранные не содержат отправленного; сначала по одному из разных ниш, затем добор по score. `TestSlugPattern` проверяет `^[a-z0-9-]{3,40}$`, транслит кириллицы, уникальный суффикс fingerprint.
+- [x] 5. Реализовать `Pick` и `Slug`.
+- [x] 6. `batch_test.go`: `TestBuildBatchZipContents`. Два лида, `BuildBatch` в `t.TempDir()`. Ожидание: zip существует; внутри `summary.json`, `leads.csv`, `leads.jsonl`, `site_briefs.jsonl` и `leads/<slug>.json`; CSV/JSONL/brief побайтово совпадают с `export.Write*`; в `<slug>.json` есть ключи `lead` и `brief`; `summary.json` содержит дату, batch_id, число выбранных и `remaining`.
+- [x] 7. Реализовать `BuildBatch`: временный каталог, файлы через `export.Write*`, zip с прямыми слэшами, удаление временного каталога, zip в `outDir` с именем `leads-YYYY-MM-DD-<batch>.zip`. После успешной сборки удалять zip старше 30 дней в `outDir` (не больше 30 файлов).
+- [x] 8. `run_test.go`: `TestRunDryRunWritesZipNoState`. Временный конфиг и БД, 4 подходящих лида, `Run` с `DryRun: true`, `Limit: 3`. Ожидание: zip создан, `notifier.db` не содержит записей `sent`, повторный dry-run не меняет состояние.
+- [x] 9. Реализовать `Run`: `config.Load`, `store.OpenReadOnly(cfg.Storage.DB)`, `OpenState`, `LastRun`, `NotifyCandidates(500)`, `SentSet`, `Pick`, `BuildBatch(..., cfg.City, ...)`. `-out` по умолчанию `filepath.Join(filepath.Dir(StatePath), "batches")`. При `DryRun` напечатать путь zip и список slug, выйти 0. Без Telegram на этой вехе.
+- [x] 10. Реализовать `cmd/notifier/main.go` с флагами и вызовом `notify.Run`; ошибки в stderr, exit 1.
+- [x] 11. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`; `cd parser/v2 && go run ./cmd/notifier -config <временный> -state <временный> -dry-run` на тестовой БД. Ожидание: zip, 0 FAIL.
+- [x] 12. Коммит: `feat(v2): notifier — очередь, выборка и zip (dry-run)`.
 
 **Проверка вехи:** dry-run создаёт zip с нужными файлами; состояние `sent` пустое; реальная отправка ещё не включена.
 
