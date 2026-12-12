@@ -149,6 +149,88 @@ func TestRunDryRunWritesZipNoState(t *testing.T) {
 	assertNoSent(t, statePath)
 }
 
+// TestRunDryRunPrintsAlert — dry-run печатает текст алерта, который был бы
+// отправлен (R21/R25): пустая очередь с упавшим последним прогоном, прогонов
+// нет вообще (R8) и прогон без новых лидов. Sender в dry-run равен nil (как в
+// main.go): отправок нет, sent пуст, exit 0.
+func TestRunDryRunPrintsAlert(t *testing.T) {
+	cases := []struct {
+		name     string
+		runErr   string
+		hasRun   bool
+		leads    []store.Lead
+		wantText string
+	}{
+		{
+			name:     "упавший прогон",
+			hasRun:   true,
+			runErr:   "источник недоступен",
+			wantText: "⚠️ <b>последний прогон упал: источник недоступен</b>",
+		},
+		{
+			name:     "прогонов нет",
+			hasRun:   false,
+			leads:    testRunLeads()[:1],
+			wantText: "⚠️ <b>парсер ещё не запускался</b>",
+		},
+		{
+			name:     "прогон без новых лидов",
+			hasRun:   true,
+			wantText: "⚠️ <b>прогон не дал новых лидов</b>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newNotifyFixture(t)
+			if tc.hasRun {
+				f.writeRun(t, tc.runErr)
+			}
+			if len(tc.leads) > 0 {
+				f.writeLeads(t, tc.leads)
+			}
+
+			opts := f.options(nil)
+			opts.DryRun = true
+			out := captureStdout(t, func() {
+				if err := Run(opts); err != nil {
+					t.Fatalf("Run (dry-run): %v", err)
+				}
+			})
+
+			if !strings.Contains(out, tc.wantText) {
+				t.Errorf("dry-run не напечатал алерт %q, вывод:\n%s", tc.wantText, out)
+			}
+			if !strings.Contains(out, "dry-run: zip ") {
+				t.Errorf("dry-run потерял строку zip, вывод:\n%s", out)
+			}
+			assertNoSent(t, f.statePath)
+		})
+	}
+}
+
+// captureStdout — запускает fn, подменив os.Stdout файлом в t.TempDir(), и
+// возвращает напечатанное (dry-run пишет в stdout через fmt.Printf).
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "stdout.txt")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("captureStdout: %v", err)
+	}
+	old := os.Stdout
+	os.Stdout = file
+	defer func() { os.Stdout = old }()
+	fn()
+	if err := file.Close(); err != nil {
+		t.Fatalf("captureStdout: close: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("captureStdout: read: %v", err)
+	}
+	return string(data)
+}
+
 // assertNoSent — notifier.db не содержит отправленных лидов.
 func assertNoSent(t *testing.T, statePath string) {
 	t.Helper()

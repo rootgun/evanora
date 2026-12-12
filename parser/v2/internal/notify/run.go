@@ -39,7 +39,8 @@ type Options struct {
 
 // Run — один запуск нотификатора: собрать zip-партию, отправить документ и
 // сообщение в Telegram, отметить лидов sent. При DryRun zip собирается в
-// OutDir и печатается путь со slug'ами; notifier.db не меняется.
+// OutDir и печатается путь со slug'ами, а текст алерта (если он был бы
+// отправлен) печатается вместо отправки; notifier.db не меняется.
 func Run(opts Options) error {
 	if opts.ConfigPath == "" {
 		return errors.New("notify: не задан путь к конфигу")
@@ -107,26 +108,25 @@ func Run(opts Options) error {
 		for _, l := range picked {
 			fmt.Printf("  %s\n", batch.Slugs[l.Fingerprint])
 		}
+		// R25: вместо отправки печатаем ровно тот алерт, который ушёл бы.
+		alertText, _, err := queueAlert(db, run, found, picked)
+		if err != nil {
+			return err
+		}
+		if alertText != "" {
+			fmt.Printf("dry-run: алерт (не отправлен):\n%s\n", Alert(alertText))
+		}
 		return nil
 	}
 
-	// Прогонов ещё не было — алерт (R8): даже если очередь не пуста.
-	if !found {
-		return sendAlert(opts.Sender, "парсер ещё не запускался")
+	// Алерт (R8, §7.6): прогонов нет или очередь пуста — одно сообщение
+	// вместо дайджеста.
+	alertText, newLeads, err := queueAlert(db, run, found, picked)
+	if err != nil {
+		return err
 	}
-
-	// Новые лиды после старта последнего прогона (§7.6).
-	var newLeads int
-	if runFinishedClean(run) {
-		newLeads, err = db.CountLeadsCreatedAfter(run.StartedAt)
-		if err != nil {
-			return fmt.Errorf("notify: новые лиды: %w", err)
-		}
-	}
-
-	// Очередь пуста — одно сообщение-алерт, без пустого дайджеста (§7.6).
-	if len(picked) == 0 {
-		return sendAlert(opts.Sender, emptyQueueText(run, newLeads))
+	if alertText != "" {
+		return sendAlert(opts.Sender, alertText)
 	}
 
 	batch, err := BuildBatch(opts.OutDir, picked, remaining, run, cfg.City, now())
@@ -166,6 +166,27 @@ func Run(opts Options) error {
 		return err
 	}
 	return nil
+}
+
+// queueAlert — текст алерта, который был бы отправлен при текущем состоянии
+// очереди, и число новых лидов после последнего прогона (§7.6, R8). Пустой
+// текст — алерта нет. В dry-run текст печатается вместо отправки (R21/R25).
+func queueAlert(db *store.Store, run *store.Run, found bool, picked []store.Lead) (text string, newLeads int, err error) {
+	// Прогонов ещё не было — алерт (R8): даже если очередь не пуста.
+	if !found {
+		return "парсер ещё не запускался", 0, nil
+	}
+	if runFinishedClean(run) {
+		newLeads, err = db.CountLeadsCreatedAfter(run.StartedAt)
+		if err != nil {
+			return "", 0, fmt.Errorf("notify: новые лиды: %w", err)
+		}
+	}
+	// Очередь пуста — одно сообщение-алерт, без пустого дайджеста (§7.6).
+	if len(picked) == 0 {
+		return emptyQueueText(run, newLeads), newLeads, nil
+	}
+	return "", newLeads, nil
 }
 
 // sendAlert отправляет сообщение-алерт в Telegram.
