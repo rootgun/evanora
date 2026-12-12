@@ -235,7 +235,7 @@
 
 ---
 
-***M5 — не закрыт**
+***M5 ✅ закрыт 2026-12-12**
 
 ### M5. Скрипт запуска парсера, systemd и деплой
 
@@ -254,15 +254,15 @@
 
 **Шаги:**
 
-- [ ] 1. Написать `scripts/parser-run.sh` на POSIX sh: `set -eu`, день недели через `DOW_OVERRIDE` или `date +%u`, ниша по дню, район по номеру недели (`WEEK_OVERRIDE` или `date +%V`), `DRY_RUN=1` печатает команду. В остальных случаях `exec "$ROOT/bin/scraper2" run -config "$ROOT/parser/v2/config.yaml" -niche "$NICHE" -district "$DISTRICT" -max-pages 3`.
-- [ ] 2. Проверить `sh -n scripts/parser-run.sh`; `DRY_RUN=1 DOW_OVERRIDE=1 WEEK_OVERRIDE=1 sh scripts/parser-run.sh` печатает «Красота и уход» и Вахитовский. Прогнать DOW 1..7 и WEEK 1..7, проверить ротацию.
-- [ ] 3. Написать `parser-run.service`: `Type=oneshot`, `WorkingDirectory=/opt/evanora`, `EnvironmentFile=-/opt/evanora/.env`, `ExecStart=/opt/evanora/scripts/parser-run.sh`, `TimeoutStartSec=2h`.
-- [ ] 4. Написать `parser-run.timer`: `OnCalendar=Mon,Wed,Fri *-*-* 01:00:00`, `Persistent=true`, `Unit=parser-run.service`. Проверить, что системный часовой пояс VPS — UTC (`timedatectl`); иначе поправить время.
-- [ ] 5. Написать `notifier.service`: `Type=oneshot`, `EnvironmentFile=/opt/evanora/.env`, `ExecStart=/opt/evanora/bin/notifier -config /opt/evanora/parser/v2/config.yaml -state /opt/evanora/state/notifier.db -limit 3`, `TimeoutStartSec=5min`.
-- [ ] 6. Написать `notifier.timer`: `OnCalendar=Mon..Fri *-*-* 06:00:00` (09:00 МСК), `Persistent=true`, `Unit=notifier.service`.
-- [ ] 7. Подготовить команды первичного деплоя (не выполнять в этой вехе, если нет доступа): `GOOS=linux GOARCH=amd64 go build -o dist/scraper2 ./` и `... -o dist/notifier ./cmd/notifier`; создать `/opt/evanora/{bin,scripts,parser/v2,parser/data,state}`; скопировать бинарники, `score.yaml` в `/opt/evanora/score.yaml`, конфиг в `/opt/evanora/parser/v2/config.yaml`; `.env` 600; `systemctl daemon-reload`, `enable --now`.
-- [ ] 8. `systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer` (если доступно). Проверить, что юниты не ссылаются на `/opt/scraper-acc` и `/opt/scraper-v2`.
-- [ ] 9. Коммит: `feat: systemd-таймеры и parser-run.sh для доставки лидов`.
+- [x] 1. Написать `scripts/parser-run.sh` на POSIX sh: `set -eu`, день недели через `DOW_OVERRIDE` или `date +%u`, ниша по дню, район по номеру недели (`WEEK_OVERRIDE` или `date +%V`), `DRY_RUN=1` печатает команду. В остальных случаях `exec "$ROOT/bin/scraper2" run -config "$ROOT/parser/v2/config.yaml" -niche "$NICHE" -district "$DISTRICT" -max-pages 3`.
+- [x] 2. Проверить `sh -n scripts/parser-run.sh`; `DRY_RUN=1 DOW_OVERRIDE=1 WEEK_OVERRIDE=1 sh scripts/parser-run.sh` печатает «Красота и уход» и Вахитовский. Прогнать DOW 1..7 и WEEK 1..7, проверить ротацию.
+- [x] 3. Написать `parser-run.service`: `Type=oneshot`, `WorkingDirectory=/opt/evanora`, `EnvironmentFile=-/opt/evanora/.env`, `ExecStart=/opt/evanora/scripts/parser-run.sh`, `TimeoutStartSec=2h`.
+- [x] 4. Написать `parser-run.timer`: `OnCalendar=Mon,Wed,Fri *-*-* 01:00:00`, `Persistent=true`, `Unit=parser-run.service`. Проверить, что системный часовой пояс VPS — UTC (`timedatectl`); иначе поправить время.
+- [x] 5. Написать `notifier.service`: `Type=oneshot`, `EnvironmentFile=/opt/evanora/.env`, `ExecStart=/opt/evanora/bin/notifier -config /opt/evanora/parser/v2/config.yaml -state /opt/evanora/state/notifier.db -limit 3`, `TimeoutStartSec=5min`.
+- [x] 6. Написать `notifier.timer`: `OnCalendar=Mon..Fri *-*-* 06:00:00` (09:00 МСК), `Persistent=true`, `Unit=notifier.service`.
+- [x] 7. Подготовить команды первичного деплоя (не выполнять в этой вехе, если нет доступа): `GOOS=linux GOARCH=amd64 go build -o dist/scraper2 ./` и `... -o dist/notifier ./cmd/notifier`; создать `/opt/evanora/{bin,scripts,parser/v2,parser/data,state}`; скопировать бинарники, `score.yaml` в `/opt/evanora/score.yaml`, конфиг в `/opt/evanora/parser/v2/config.yaml`; `.env` 600; `systemctl daemon-reload`, `enable --now`.
+- [x] 8. `systemd-analyze verify deploy/systemd/*.service deploy/systemd/*.timer` (если доступно). Проверить, что юниты не ссылаются на `/opt/scraper-acc` и `/opt/scraper-v2`.
+- [x] 9. Коммит: `feat: systemd-таймеры и parser-run.sh для доставки лидов`.
 
 **Проверка вехи:** скрипт детерминированно выбирает нишу/район; таймеры описывают Пн/Ср/Пт и Пн–Пт; пути только `/opt/evanora`.
 

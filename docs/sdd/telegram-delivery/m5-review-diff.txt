@@ -1,0 +1,156 @@
+ deploy/systemd/notifier.service   |  8 ++++
+ deploy/systemd/notifier.timer     | 10 +++++
+ deploy/systemd/parser-run.service |  9 +++++
+ deploy/systemd/parser-run.timer   | 10 +++++
+ scripts/parser-run.sh             | 79 +++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 116 insertions(+)
+---
+b841493 feat: systemd-╤é╨░╨╣╨╝╨╡╤Ç╤ï ╨╕ parser-run.sh ╨┤╨╗╤Å ╨┤╨╛╤ü╤é╨░╨▓╨║╨╕ ╨╗╨╕╨┤╨╛╨▓
+---
+diff --git a/deploy/systemd/notifier.service b/deploy/systemd/notifier.service
+new file mode 100644
+index 0000000..555fe70
+--- /dev/null
++++ b/deploy/systemd/notifier.service
+@@ -0,0 +1,8 @@
++[Unit]
++Description=Доставка лидов в Telegram — один дайджест за запуск
++
++[Service]
++Type=oneshot
++EnvironmentFile=/opt/evanora/.env
++ExecStart=/opt/evanora/bin/notifier -config /opt/evanora/parser/v2/config.yaml -state /opt/evanora/state/notifier.db -limit 3
++TimeoutStartSec=5min
+diff --git a/deploy/systemd/notifier.timer b/deploy/systemd/notifier.timer
+new file mode 100644
+index 0000000..3a0bf64
+--- /dev/null
++++ b/deploy/systemd/notifier.timer
+@@ -0,0 +1,10 @@
++[Unit]
++Description=Доставка лидов в Telegram — Пн–Пт 06:00 UTC (09:00 МСК)
++
++[Timer]
++OnCalendar=Mon..Fri *-*-* 06:00:00
++Persistent=true
++Unit=notifier.service
++
++[Install]
++WantedBy=timers.target
+diff --git a/deploy/systemd/parser-run.service b/deploy/systemd/parser-run.service
+new file mode 100644
+index 0000000..3f4ee5a
+--- /dev/null
++++ b/deploy/systemd/parser-run.service
+@@ -0,0 +1,9 @@
++[Unit]
++Description=Парсер v2 — слайс дня (ниша по дню, район по неделе)
++
++[Service]
++Type=oneshot
++WorkingDirectory=/opt/evanora
++EnvironmentFile=-/opt/evanora/.env
++ExecStart=/opt/evanora/scripts/parser-run.sh
++TimeoutStartSec=2h
+diff --git a/deploy/systemd/parser-run.timer b/deploy/systemd/parser-run.timer
+new file mode 100644
+index 0000000..825005e
+--- /dev/null
++++ b/deploy/systemd/parser-run.timer
+@@ -0,0 +1,10 @@
++[Unit]
++Description=Парсер v2 — Пн/Ср/Пт 01:00 UTC (04:00 МСК)
++
++[Timer]
++OnCalendar=Mon,Wed,Fri *-*-* 01:00:00
++Persistent=true
++Unit=parser-run.service
++
++[Install]
++WantedBy=timers.target
+diff --git a/scripts/parser-run.sh b/scripts/parser-run.sh
+new file mode 100755
+index 0000000..909ec55
+--- /dev/null
++++ b/scripts/parser-run.sh
+@@ -0,0 +1,79 @@
++#!/bin/sh
++# Выбор ниши/района дня и запуск парсера v2.
++#
++# Расписание (parser-run.timer): Пн/Ср/Пт 01:00 UTC.
++#   Пн — «Красота и уход», Ср — «Медицина», Пт — «Ремонт и стройка».
++# Район недели (R12): неделя 1 — Вахитовский, далее по кругу из семи районов;
++#   индекс района — (номер ISO-недели - 1) % 7.
++#
++# Переменные:
++#   EVANORA_ROOT  — корень раскладки (по умолчанию /opt/evanora);
++#   DOW_OVERRIDE  — подмена дня недели 1..7 (date +%u) для проверок;
++#   WEEK_OVERRIDE — подмена номера ISO-недели (date +%V) для проверок;
++#   DRY_RUN=1     — напечатать команду и выйти 0, не запуская парсер.
++set -eu
++
++ROOT="${EVANORA_ROOT:-/opt/evanora}"
++
++DOW="${DOW_OVERRIDE:-$(date +%u)}"
++WEEK="${WEEK_OVERRIDE:-$(date +%V)}"
++
++case "$DOW" in
++    1|2|3|4|5|6|7) ;;
++    *)
++        printf 'parser-run: DOW=%s — не день недели 1..7\n' "$DOW" >&2
++        exit 2
++        ;;
++esac
++
++# date +%V отдаёт номер недели с ведущим нулём (01..53); восьмеричная
++# арифметика POSIX sh на «08»/«09» падает, поэтому нули снимаем заранее.
++while [ "${WEEK#0}" != "$WEEK" ] && [ -n "${WEEK#0}" ]; do
++    WEEK="${WEEK#0}"
++done
++case "$WEEK" in
++    ''|*[!0-9]*)
++        printf 'parser-run: WEEK=%s — не номер ISO-недели\n' "$WEEK" >&2
++        exit 2
++        ;;
++    0)
++        printf 'parser-run: WEEK=0 — номер ISO-недели начинается с 1\n' >&2
++        exit 2
++        ;;
++esac
++
++# R2: вторник, четверг, суббота и воскресенье — не наш день, выходим 0.
++case "$DOW" in
++    1) NICHE='Красота и уход' ;;
++    3) NICHE='Медицина' ;;
++    5) NICHE='Ремонт и стройка' ;;
++    *)
++        printf 'parser-run: DOW=%s — не Пн/Ср/Пт, слайс не запускается\n' "$DOW"
++        exit 0
++        ;;
++esac
++
++IDX=$(( (WEEK - 1) % 7 ))
++case "$IDX" in
++    0) DISTRICT='Вахитовский' ;;
++    1) DISTRICT='Приволжский' ;;
++    2) DISTRICT='Советский' ;;
++    3) DISTRICT='Ново-Савиновский' ;;
++    4) DISTRICT='Авиастроительный' ;;
++    5) DISTRICT='Кировский' ;;
++    6) DISTRICT='Московский' ;;
++    *)
++        printf 'parser-run: индекс района %s вне 0..6\n' "$IDX" >&2
++        exit 2
++        ;;
++esac
++
++if [ "${DRY_RUN:-}" = 1 ]; then
++    printf '%s\n' "$ROOT/bin/scraper2 run -config $ROOT/parser/v2/config.yaml -niche '$NICHE' -district '$DISTRICT' -max-pages 3"
++    exit 0
++fi
++
++printf 'parser-run: ниша «%s», район «%s» (DOW=%s, ISO-неделя %s)\n' \
++    "$NICHE" "$DISTRICT" "$DOW" "$WEEK"
++exec "$ROOT/bin/scraper2" run -config "$ROOT/parser/v2/config.yaml" \
++    -niche "$NICHE" -district "$DISTRICT" -max-pages 3
+
