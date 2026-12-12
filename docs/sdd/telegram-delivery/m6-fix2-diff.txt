@@ -1,0 +1,237 @@
+6457937 fix(v2): dry-run печатает алерт вместо отправки
+ parser/v2/internal/notify/run.go      | 55 +++++++++++++++--------
+ parser/v2/internal/notify/run_test.go | 82 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 120 insertions(+), 17 deletions(-)
+diff --git a/parser/v2/internal/notify/run.go b/parser/v2/internal/notify/run.go
+index d266fc4..90732c3 100644
+--- a/parser/v2/internal/notify/run.go
++++ b/parser/v2/internal/notify/run.go
+@@ -32,21 +32,22 @@ type Options struct {
+ 	StatePath  string
+ 	OutDir     string
+ 	Limit      int
+ 	DryRun     bool
+ 	Sender     Sender
+ 	Now        func() time.Time
+ }
+ 
+ // Run — один запуск нотификатора: собрать zip-партию, отправить документ и
+ // сообщение в Telegram, отметить лидов sent. При DryRun zip собирается в
+-// OutDir и печатается путь со slug'ами; notifier.db не меняется.
++// OutDir и печатается путь со slug'ами, а текст алерта (если он был бы
++// отправлен) печатается вместо отправки; notifier.db не меняется.
+ func Run(opts Options) error {
+ 	if opts.ConfigPath == "" {
+ 		return errors.New("notify: не задан путь к конфигу")
+ 	}
+ 	if opts.StatePath == "" {
+ 		return errors.New("notify: не задан путь к notifier.db")
+ 	}
+ 	if !opts.DryRun && opts.Sender == nil {
+ 		return errors.New("notify: не задан отправитель Telegram (без -dry-run нужен Sender)")
+ 	}
+@@ -100,40 +101,39 @@ func Run(opts Options) error {
+ 
+ 	if opts.DryRun {
+ 		batch, err := BuildBatch(opts.OutDir, picked, remaining, run, cfg.City, now())
+ 		if err != nil {
+ 			return err
+ 		}
+ 		fmt.Printf("dry-run: zip %s\n", batch.ZipPath)
+ 		for _, l := range picked {
+ 			fmt.Printf("  %s\n", batch.Slugs[l.Fingerprint])
+ 		}
+-		return nil
+-	}
+-
+-	// Прогонов ещё не было — алерт (R8): даже если очередь не пуста.
+-	if !found {
+-		return sendAlert(opts.Sender, "парсер ещё не запускался")
+-	}
+-
+-	// Новые лиды после старта последнего прогона (§7.6).
+-	var newLeads int
+-	if runFinishedClean(run) {
+-		newLeads, err = db.CountLeadsCreatedAfter(run.StartedAt)
++		// R25: вместо отправки печатаем ровно тот алерт, который ушёл бы.
++		alertText, _, err := queueAlert(db, run, found, picked)
+ 		if err != nil {
+-			return fmt.Errorf("notify: новые лиды: %w", err)
++			return err
+ 		}
++		if alertText != "" {
++			fmt.Printf("dry-run: алерт (не отправлен):\n%s\n", Alert(alertText))
++		}
++		return nil
+ 	}
+ 
+-	// Очередь пуста — одно сообщение-алерт, без пустого дайджеста (§7.6).
+-	if len(picked) == 0 {
+-		return sendAlert(opts.Sender, emptyQueueText(run, newLeads))
++	// Алерт (R8, §7.6): прогонов нет или очередь пуста — одно сообщение
++	// вместо дайджеста.
++	alertText, newLeads, err := queueAlert(db, run, found, picked)
++	if err != nil {
++		return err
++	}
++	if alertText != "" {
++		return sendAlert(opts.Sender, alertText)
+ 	}
+ 
+ 	batch, err := BuildBatch(opts.OutDir, picked, remaining, run, cfg.City, now())
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+ 	// §7.4: сначала документ, затем сообщение.
+ 	caption := fmt.Sprintf("Лиды: %d", len(picked))
+ 	documentID, err := opts.Sender.SendDocument(context.Background(), batch.ZipPath, caption)
+@@ -161,20 +161,41 @@ func Run(opts Options) error {
+ 			MessageID:   messageID,
+ 			DocumentID:  documentID,
+ 		})
+ 	}
+ 	if err := state.MarkSent(entries); err != nil {
+ 		return err
+ 	}
+ 	return nil
+ }
+ 
++// queueAlert — текст алерта, который был бы отправлен при текущем состоянии
++// очереди, и число новых лидов после последнего прогона (§7.6, R8). Пустой
++// текст — алерта нет. В dry-run текст печатается вместо отправки (R21/R25).
++func queueAlert(db *store.Store, run *store.Run, found bool, picked []store.Lead) (text string, newLeads int, err error) {
++	// Прогонов ещё не было — алерт (R8): даже если очередь не пуста.
++	if !found {
++		return "парсер ещё не запускался", 0, nil
++	}
++	if runFinishedClean(run) {
++		newLeads, err = db.CountLeadsCreatedAfter(run.StartedAt)
++		if err != nil {
++			return "", 0, fmt.Errorf("notify: новые лиды: %w", err)
++		}
++	}
++	// Очередь пуста — одно сообщение-алерт, без пустого дайджеста (§7.6).
++	if len(picked) == 0 {
++		return emptyQueueText(run, newLeads), newLeads, nil
++	}
++	return "", newLeads, nil
++}
++
+ // sendAlert отправляет сообщение-алерт в Telegram.
+ func sendAlert(s Sender, text string) error {
+ 	if _, err := s.SendMessage(context.Background(), Alert(text)); err != nil {
+ 		return fmt.Errorf("notify: алерт не отправлен: %w", err)
+ 	}
+ 	return nil
+ }
+ 
+ // emptyQueueText — причина пустой очереди для алерта (§7.6): упавший
+ // прогон, ноль новых лидов или обычная пустая очередь.
+diff --git a/parser/v2/internal/notify/run_test.go b/parser/v2/internal/notify/run_test.go
+index 59d72eb..dcf01e9 100644
+--- a/parser/v2/internal/notify/run_test.go
++++ b/parser/v2/internal/notify/run_test.go
+@@ -142,20 +142,102 @@ func TestRunDryRunWritesZipNoState(t *testing.T) {
+ 
+ 	assertNoSent(t, statePath)
+ 
+ 	// Повторный dry-run: состояние по-прежнему пустое.
+ 	if err := Run(opts); err != nil {
+ 		t.Fatalf("Run (повторный dry-run): %v", err)
+ 	}
+ 	assertNoSent(t, statePath)
+ }
+ 
++// TestRunDryRunPrintsAlert — dry-run печатает текст алерта, который был бы
++// отправлен (R21/R25): пустая очередь с упавшим последним прогоном, прогонов
++// нет вообще (R8) и прогон без новых лидов. Sender в dry-run равен nil (как в
++// main.go): отправок нет, sent пуст, exit 0.
++func TestRunDryRunPrintsAlert(t *testing.T) {
++	cases := []struct {
++		name     string
++		runErr   string
++		hasRun   bool
++		leads    []store.Lead
++		wantText string
++	}{
++		{
++			name:     "упавший прогон",
++			hasRun:   true,
++			runErr:   "источник недоступен",
++			wantText: "⚠️ <b>последний прогон упал: источник недоступен</b>",
++		},
++		{
++			name:     "прогонов нет",
++			hasRun:   false,
++			leads:    testRunLeads()[:1],
++			wantText: "⚠️ <b>парсер ещё не запускался</b>",
++		},
++		{
++			name:     "прогон без новых лидов",
++			hasRun:   true,
++			wantText: "⚠️ <b>прогон не дал новых лидов</b>",
++		},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			f := newNotifyFixture(t)
++			if tc.hasRun {
++				f.writeRun(t, tc.runErr)
++			}
++			if len(tc.leads) > 0 {
++				f.writeLeads(t, tc.leads)
++			}
++
++			opts := f.options(nil)
++			opts.DryRun = true
++			out := captureStdout(t, func() {
++				if err := Run(opts); err != nil {
++					t.Fatalf("Run (dry-run): %v", err)
++				}
++			})
++
++			if !strings.Contains(out, tc.wantText) {
++				t.Errorf("dry-run не напечатал алерт %q, вывод:\n%s", tc.wantText, out)
++			}
++			if !strings.Contains(out, "dry-run: zip ") {
++				t.Errorf("dry-run потерял строку zip, вывод:\n%s", out)
++			}
++			assertNoSent(t, f.statePath)
++		})
++	}
++}
++
++// captureStdout — запускает fn, подменив os.Stdout файлом в t.TempDir(), и
++// возвращает напечатанное (dry-run пишет в stdout через fmt.Printf).
++func captureStdout(t *testing.T, fn func()) string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "stdout.txt")
++	file, err := os.Create(path)
++	if err != nil {
++		t.Fatalf("captureStdout: %v", err)
++	}
++	old := os.Stdout
++	os.Stdout = file
++	defer func() { os.Stdout = old }()
++	fn()
++	if err := file.Close(); err != nil {
++		t.Fatalf("captureStdout: close: %v", err)
++	}
++	data, err := os.ReadFile(path)
++	if err != nil {
++		t.Fatalf("captureStdout: read: %v", err)
++	}
++	return string(data)
++}
++
+ // assertNoSent — notifier.db не содержит отправленных лидов.
+ func assertNoSent(t *testing.T, statePath string) {
+ 	t.Helper()
+ 	st, err := OpenState(statePath)
+ 	if err != nil {
+ 		t.Fatalf("OpenState: %v", err)
+ 	}
+ 	defer st.Close()
+ 	sent, err := st.SentSet()
+ 	if err != nil {

@@ -1,0 +1,193 @@
+f46c4fd fix(v2): редакция токена в ошибках telegram-клиента
+ parser/v2/internal/notify/telegram.go      | 50 ++++++++++++++++++++++++---
+ parser/v2/internal/notify/telegram_test.go | 54 ++++++++++++++++++++++++++++++
+ 2 files changed, 100 insertions(+), 4 deletions(-)
+diff --git a/parser/v2/internal/notify/telegram.go b/parser/v2/internal/notify/telegram.go
+index 3fdbcac..7beba28 100644
+--- a/parser/v2/internal/notify/telegram.go
++++ b/parser/v2/internal/notify/telegram.go
+@@ -8,20 +8,21 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
+ 	"mime/multipart"
+ 	"net/http"
+ 	"net/url"
+ 	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"strings"
+ 	"time"
+ )
+ 
+ // telegramTimeout — таймаут одного HTTP-запроса к Telegram (шаг 4).
+ const telegramTimeout = 30 * time.Second
+ 
+ // telegramBackoff — паузы между повторами (1/3/9 с): три повтора, всего до
+ // четырёх запросов (план M4, шаг 4).
+ var telegramBackoff = []time.Duration{time.Second, 3 * time.Second, 9 * time.Second}
+@@ -190,17 +191,58 @@ func (t *Telegram) do(ctx context.Context, method string, body bodyFunc) (int64,
+ 
+ // sleep — пауза между попытками; в тестах подменяется.
+ func (t *Telegram) sleep(d time.Duration) {
+ 	if t.Sleep != nil {
+ 		t.Sleep(d)
+ 		return
+ 	}
+ 	time.Sleep(d)
+ }
+ 
+-// redact убирает токен из текста ошибки (URL, эхо ответа).
++// redact убирает токен из текста ошибки (URL, эхо ответа) во всех формах,
++// в которых он может там оказаться: как есть, без крайних пробелов,
++// в экранированном виде (net/url печатает адрес через %q) и в
++// percent-encoding. Пустой токен не редактируется.
+ func (t *Telegram) redact(s string) string {
+-	if t.Token == "" {
+-		return s
++	for _, secret := range t.tokenForms() {
++		s = strings.ReplaceAll(s, secret, "<redacted>")
+ 	}
+-	return strings.ReplaceAll(s, t.Token, "<redacted>")
++	return s
++}
++
++// tokenForms — формы записи токена для редакции. Экранированные формы идут
++// первыми: иначе после замены сырого токена в тексте остались бы escape-
++// последовательности от его управляющих символов (например `\r` из .env).
++func (t *Telegram) tokenForms() []string {
++	token := t.Token
++	if token == "" {
++		return nil
++	}
++	bases := []string{token}
++	if trimmed := strings.TrimSpace(token); trimmed != "" && trimmed != token {
++		bases = append(bases, trimmed)
++	}
++	forms := make([]string, 0, 4*len(bases))
++	for _, base := range bases {
++		forms = append(forms, quotedForm(base), quotedASCIIForm(base))
++	}
++	for _, base := range bases {
++		forms = append(forms, base)
++	}
++	for _, base := range bases {
++		forms = append(forms, url.QueryEscape(base), url.PathEscape(base))
++	}
++	return forms
++}
++
++// quotedForm — токен в записи strconv.Quote без кавычек: так адрес выглядит
++// в тексте ошибки net/url (%q экранирует управляющие символы).
++func quotedForm(s string) string {
++	q := strconv.Quote(s)
++	return q[1 : len(q)-1]
++}
++
++// quotedASCIIForm — то же для формы с \u-экранированием не-ASCII символов.
++func quotedASCIIForm(s string) string {
++	q := strconv.QuoteToASCII(s)
++	return q[1 : len(q)-1]
+ }
+diff --git a/parser/v2/internal/notify/telegram_test.go b/parser/v2/internal/notify/telegram_test.go
+index b54315b..aff9334 100644
+--- a/parser/v2/internal/notify/telegram_test.go
++++ b/parser/v2/internal/notify/telegram_test.go
+@@ -1,20 +1,21 @@
+ // Тесты Telegram-клиента (веха M4 плана «Доставка лидов в Telegram»):
+ // httptest.Server проверяет sendMessage (form, parse_mode=HTML),
+ // sendDocument (multipart с байтами zip), повтор на 429 и отсутствие
+ // повтора на 400. Токен в тестах — фиктивный (R9).
+ package notify
+ 
+ import (
+ 	"archive/zip"
+ 	"bytes"
+ 	"context"
++	"fmt"
+ 	"io"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"os"
+ 	"path/filepath"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+ 	"time"
+ )
+@@ -212,20 +213,73 @@ func TestTelegramNoRetry400(t *testing.T) {
+ 	got := requests
+ 	mu.Unlock()
+ 	if got != 1 {
+ 		t.Errorf("запросов = %d, хочу 1 (400 без повтора)", got)
+ 	}
+ 	if len(sleeps) != 0 {
+ 		t.Errorf("пауз = %d, хочу 0 (400 без повтора)", len(sleeps))
+ 	}
+ }
+ 
++// TestTelegramParseErrorNoToken — токен с управляющим символом (так выглядит
++// токен из .env с CRLF): URL не разбирается в http.NewRequest, и текст ошибки
++// net/url печатает адрес через %q, то есть с экранированным \r. Ни сырой, ни
++// экранированный токен не должен попасть в ошибку — ни прямо, ни внутри
++// wrapped-ошибки вызывающего.
++func TestTelegramParseErrorNoToken(t *testing.T) {
++	const badToken = "SECRET\rTOKEN"
++	tg := &Telegram{
++		BaseURL: "https://api.telegram.org",
++		Token:   badToken,
++		ChatID:  "12345",
++		HTTP:    &http.Client{Timeout: time.Second},
++		Sleep:   func(time.Duration) {},
++	}
++	zipPath := writeTempFile(t, "leads-test.zip", testZipBytes(t))
++
++	check := func(t *testing.T, name string, err error) {
++		t.Helper()
++		if err == nil {
++			t.Fatalf("%s: ошибка не вернулась", name)
++		}
++		wrapped := fmt.Errorf("notify: документ не отправлен: %w", err)
++		for _, text := range []string{err.Error(), wrapped.Error()} {
++			if strings.Contains(text, badToken) {
++				t.Errorf("%s: в ошибке сырой токен: %q", name, text)
++			}
++			// net/url печатает адрес через %q: \r превращается в пару символов.
++			if strings.Contains(text, `SECRET\rTOKEN`) {
++				t.Errorf("%s: в ошибке экранированный токен: %q", name, text)
++			}
++			if strings.Contains(text, "api.telegram.org/bot"+badToken) ||
++				strings.Contains(text, `api.telegram.org/botSECRET\rTOKEN`) {
++				t.Errorf("%s: в ошибке URL с токеном: %q", name, text)
++			}
++		}
++		if !strings.Contains(err.Error(), "<redacted>") {
++			t.Errorf("%s: в ошибке нет <redacted>: %q", name, err.Error())
++		}
++	}
++
++	_, errMsg := tg.SendMessage(context.Background(), "тест")
++	check(t, "SendMessage", errMsg)
++	if !strings.Contains(errMsg.Error(), "telegram: sendMessage:") {
++		t.Errorf("SendMessage: сломан префикс ошибки: %q", errMsg.Error())
++	}
++
++	_, errDoc := tg.SendDocument(context.Background(), zipPath, "cap")
++	check(t, "SendDocument", errDoc)
++	if !strings.Contains(errDoc.Error(), "telegram: sendDocument:") {
++		t.Errorf("SendDocument: сломан префикс ошибки: %q", errDoc.Error())
++	}
++}
++
+ // writeTempFile — временный файл в t.TempDir() с заданными байтами.
+ func writeTempFile(t *testing.T, name string, data []byte) string {
+ 	t.Helper()
+ 	path := filepath.Join(t.TempDir(), name)
+ 	if err := os.WriteFile(path, data, 0o600); err != nil {
+ 		t.Fatalf("writeTempFile: %v", err)
+ 	}
+ 	return path
+ }
+ 
