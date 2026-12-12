@@ -1,0 +1,10 @@
+[Unit]
+Description=Парсер v2 — Пн/Ср/Пт 01:00 UTC (04:00 МСК)
+
+[Timer]
+OnCalendar=Mon,Wed,Fri *-*-* 01:00:00
+Persistent=true
+Unit=parser-run.service
+
+[Install]
+WantedBy=timers.target

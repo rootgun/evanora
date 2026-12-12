@@ -1,0 +1,8 @@
+[Unit]
+Description=Доставка лидов в Telegram — один дайджест за запуск
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/evanora/.env
+ExecStart=/opt/evanora/bin/notifier -config /opt/evanora/parser/v2/config.yaml -state /opt/evanora/state/notifier.db -limit 3
+TimeoutStartSec=5min

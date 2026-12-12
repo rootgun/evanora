@@ -1,0 +1,9 @@
+[Unit]
+Description=Парсер v2 — слайс дня (ниша по дню, район по неделе)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/evanora
+EnvironmentFile=-/opt/evanora/.env
+ExecStart=/opt/evanora/scripts/parser-run.sh
+TimeoutStartSec=2h
