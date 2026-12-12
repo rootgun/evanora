@@ -112,7 +112,7 @@
 
 ---
 
-***M2 — не закрыт**
+***M2 ✅ закрыт 2026-12-12**
 
 ### M2. Экспортируемые писатели и read-only выборка
 
@@ -135,16 +135,17 @@
 
 **Шаги:**
 
-- [ ] 1. В `export/api_test.go` добавить `TestExportWritersMatchFiles`. Взять полный `store.Lead` из существующей фикстуры `json_test.go`. Записать `WriteLeadsCSV`, `WriteLeadsJSONL`, `WriteBriefsJSONL` в буферы и сравнить побайтово с `writeLeadsCSV`, `writeLeadsJSONL`, `writeBriefs` во временные файлы. Ожидание: байты равны.
-- [ ] 2. Прогнать тест. Ожидание: FAIL, функций нет.
-- [ ] 3. Вынести тела писателей в экспортируемые функции с `io.Writer`; старые файловые функции оставить тонкими обёртками, чтобы golden-тесты не менялись. `writeJSONEnc` принимает `io.Writer`.
-- [ ] 4. Прогнать тест и golden-тесты `go test ./internal/export -count=1`. Ожидание: PASS.
-- [ ] 5. В `store/notify_test.go` добавить `TestNotifyCandidates`. Через `store.Open` создать временную БД, вставить 5 лидов: A с телефоном и без сайта, B с телефоном и без сайта, C с телефоном, A с сайтом, B без телефона. Закрыть, открыть `OpenReadOnly`, вызвать `NotifyCandidates(10)`. Ожидание: только A и B без сайта и с телефоном, порядок score DESC.
-- [ ] 6. Прогнать тест. Ожидание: FAIL.
-- [ ] 7. Реализовать `OpenReadOnly` (DSN с `mode=ro`, без создания схемы) и `NotifyCandidates` через `leadColumns`/`leadScan` с условиями `has_phone=1`, `tier IN ('A','B')`, `site_yandex=0`, `site_2gis=0`, `ORDER BY score DESC, id ASC`, `LIMIT ?`. Добавить `CountLeadsCreatedAfter` запросом `COUNT(*)` с `created_at >= ?`.
-- [ ] 8. Прогнать тест. Ожидание: PASS. Отдельно проверить, что `OpenReadOnly` на несуществующем пути возвращает ошибку.
-- [ ] 9. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`. Ожидание: 0 FAIL.
-- [ ] 10. Коммит: `feat(v2): export api и read-only выборка лидов для нотификатора`.
+- [x] 1. В `export/api_test.go` добавить `TestExportWritersMatchFiles`. Взять полный `store.Lead` из существующей фикстуры `json_test.go`. Записать `WriteLeadsCSV`, `WriteLeadsJSONL`, `WriteBriefsJSONL` в буферы и сравнить побайтово с `writeLeadsCSV`, `writeLeadsJSONL`, `writeBriefs` во временные файлы. Ожидание: байты равны.
+- [x] 2. Прогнать тест. Ожидание: FAIL, функций нет.
+- [x] 3. Вынести тела писателей в экспортируемые функции с `io.Writer`; старые файловые функции оставить тонкими обёртками, чтобы golden-тесты не менялись. `writeJSONEnc` принимает `io.Writer`.
+- [x] 4. Прогнать тест и golden-тесты `go test ./internal/export -count=1`. Ожидание: PASS.
+- [x] 5. В `store/notify_test.go` добавить `TestNotifyCandidates`. Через `store.Open` создать временную БД, вставить 5 лидов: A с телефоном и без сайта, B с телефоном и без сайта, C с телефоном, A с сайтом, B без телефона. Закрыть, открыть `OpenReadOnly`, вызвать `NotifyCandidates(10)`. Ожидание: только A и B без сайта и с телефоном, порядок score DESC.
+- [x] 6. Прогнать тест. Ожидание: FAIL.
+- [x] 7. Реализовать `OpenReadOnly` (DSN с `mode=ro`, без создания схемы) и `NotifyCandidates` через `leadColumns`/`leadScan` с условиями `has_phone=1`, `tier IN ('A','B')`, `site_yandex=0`, `site_2gis=0`, `ORDER BY score DESC, id ASC`, `LIMIT ?`. Добавить `CountLeadsCreatedAfter` запросом `COUNT(*)` с `created_at >= ?`.
+- [x] 8. Прогнать тест. Ожидание: PASS. Отдельно проверить, что `OpenReadOnly` на несуществующем пути возвращает ошибку.
+- [x] 9. `go test -count=1 ./...`, `go vet ./...`, `gofmt -l .`. Ожидание: 0 FAIL.
+
+- [x] 10. Коммит: `feat(v2): export api и read-only выборка лидов для нотификатора`.
 
 **Проверка вехи:** golden-тесты экспорта зелёные; `notifier` сможет читать БД, не открывая её на запись.
 
