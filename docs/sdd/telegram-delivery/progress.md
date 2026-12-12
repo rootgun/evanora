@@ -1,0 +1,38 @@
+# SDD ledger — plan: PLAN.md (корень репо, «Доставка лидов в Telegram»)
+
+План активен с 2026-12-12, 7 вех M1–M7. Спека: docs/TELEGRAM-DELIVERY-DESIGN.md (прочтена целиком; при расхождении приоритет у спеки, расхождение фиксируется в docs/DECISIONS.md).
+
+Команда: dev — opencode-go/deepseek-v4.1-flash#high (реализация), reviewer — opencode-go/glm-5.3-flash#high (ревью, read-only), scout — opencode-go/beam-contributor#high (дампы, раздел 9 плана), janitor — opencode-go/deepseek-v4.1-flash#low (гигиена). Отчёты сабагентов — по CONTRACT.md (JSON), полный отчёт — файлом в этот workspace.
+
+Среда: Windows, pwsh (bash недоступен — скрипты skill выполняются вручную/средствами pwsh), go1.27.4 windows/amd64 в PATH (`go version`). Ветка main, работа в текущем дереве (конвенция репо: прошлые SDD-прогоны велись на main, worktree не использовался — ruling R0). Чужие изменения рабочего дерева — НЕ коммитить: CONTRACT.md, scripts/deploy-demo.sh (M), agents_n8n/, .opencode/ (untracked). Локальные проверки: cd parser/v2; go test -count=1 ./...; go vet ./...; gofmt -l .
+
+BASE до M1: 4f377a9 (+ док-коммит с планом/спекой, см. R1).
+
+## Rulings
+
+- R0 (2026-12-12): workspace = docs/sdd/telegram-delivery/, работа на main без worktree — конвенция репо (леджеры SDD в docs/sdd, коммит 4f377a9; прошлые прогоны на main). Цена ошибки: конфликт с чужими изменениями дерева — они изолированы (не коммитятся).
+- R1 (2026-12-12): PLAN.md и docs/TELEGRAM-DELIVERY-DESIGN.md untracked — коммитятся до M1 (`docs:`), т.к. план — единственный источник правды и прошлые планы коммитились (e96425b и др.). Цена ошибки: потеря плана при сбросе дерева; откат = git revert.
+- R2 (2026-12-12): parser-run.sh при DOW не из {1,3,5} — exit 0 с сообщением (спека §7.1 «если не Пн/Ср/Пт — выходит 0»); план M5 шаг 2 («прогнать DOW 1..7») понимается как проверка этого отказа. Таймер стреляет только Пн/Ср/Пт — скрипт вторая линия защиты. Цена ошибки: лишний прогон в нецелевой день — повторный слайс, не потеря данных.
+- R3 (2026-12-12): M2 шаг 5 «C с телефоном» — C вставляется с tier='C' (фильтр tier IN ('A','B') иначе неоткуда сработать; A' — с сайтом, B' — без телефона). Цена ошибки: тест невыполним — обнаружится на шаге 5.
+- R4 (2026-12-12): M1 usage() дополнить упоминанием -niche/-district (строка справки в cli.go:103-104), план не оговаривает — консистентность CLI. Цена ошибки: нулевая.
+
+## Pre-flight (2026-12-12)
+
+| Пара/веха | Производит → потребляет | Вывод |
+|---|---|---|
+| M1 → M5 | флаги -niche (строка), -district (повторяемый), exitUsage=2 → parser-run.sh вызывает scraper2 run -niche X -district Y | Согласовано: stringList уже есть (cli.go:29), exitUsage=2 есть (cli.go:14) |
+| M2 → M3 | export.WriteLeadsCSV/WriteLeadsJSONL/WriteBriefsJSONL (io.Writer), store.OpenReadOnly, NotifyCandidates(limit), CountLeadsCreatedAfter → BuildBatch/Run | Сигнатуры в плане совпадают с определёнными в M2 |
+| M3 → M4 | notify.Options/Run без Sender → M4 добавляет Sender Sender | Поле добавляется, M3-тесты не ломают (Options литерально расширяется) |
+| M4 → M5/M6 | бинарник notifier (-config -state -out -limit -dry-run) → notifier.service (-config -state -limit) | Совпадает; -out по умолчанию от StatePath |
+| M2 внутренняя | api_test берёт store.Lead из фикстуры json_test.go | Тот же пакет export — доступ к non-exported хелперам есть |
+| M2 шаг 5 | условие выборки has_phone=1, tier IN ('A','B'), site_yandex=0, site_2gis=0 | C должен быть tier C — ruling R3 |
+| M3 → M2 | LastRun, CountLeadsCreatedAfter(lastRun.StartedAt) | Запрос created_at >= t — согласовано со спекой §7.6 |
+| M1 внутренняя | newFlagSet общий для 4 команд; валидация только для run после openApp (нужен cfg) | План сам оговаривает; usage-строка — ruling R4 |
+| M2 внутренняя | рефакторинг писателей на io.Writer, golden-тесты байт-в-байт | writeJSONEnc(w *os.File) → io.Writer — сигнатура совпадает с планом |
+| M4 → спека | «нет ни одного прогона — алерт «парсер ещё не запускался»» (спека §7.6) | План M4 шаг 8 не оговаривает явно — включено в бриф M4 как требование спеки |
+
+Конфликтов плана со спекой, кроме оговорённых уточнений (будни вместо каждый день; без авто-пополнения), нет. LIMIT 500 (план) против LIMIT 50 (пример спеки §7.2) — план уточняет размер выборки, не конфликт (спека допускает чтение sent в память; 500 даёт запас для remaining).
+
+## Журнал
+
+- 2026-12-12: план и спека прочитаны, префлайт-скан выполнен, rulings R0–R4 записаны. Диспатч M1 → dev (deepseek-v4.1-flash#high).
